@@ -66,6 +66,7 @@ _dotfiles_manifest_common_rules() {
     _dotfiles_manifest_rule dir "" "$config_dir/tmux/themes"
     _dotfiles_manifest_rule copy_dir "$root/config/tmux/themes" "$config_dir/tmux/themes"
     _dotfiles_manifest_rule copy_dir "$root/config/backgrounds" "$HOME/Pictures/backgrounds"
+    _dotfiles_manifest_rule copy_file "$root/config/home/AGENTS.md" "$HOME/AGENTS.md"
 }
 
 _dotfiles_manifest_macos_rules() {
