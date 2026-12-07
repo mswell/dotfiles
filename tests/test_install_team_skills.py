@@ -1,0 +1,129 @@
+import os
+from pathlib import Path
+import pty
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALLER = ROOT / "setup/install_team_skills.py"
+INTERACTIVE_INSTALLER = ROOT / "setup/install_team_skills.sh"
+SOURCE = ROOT / ".agents/skills"
+
+
+class InstallTeamSkillsTest(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory(prefix="team skills ")
+        self.addCleanup(workspace.cleanup)
+        self.project = Path(workspace.name).resolve()
+
+    def run_installer(self, *args):
+        return subprocess.run(
+            [sys.executable, str(INSTALLER), *args],
+            cwd=self.project,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PI_CODING_AGENT_DIR": str(self.project / "pi")},
+        )
+
+    def test_selected_team_skills_are_live_relative_links(self):
+        args = ("--skill", "prepare-issue", "--skill", "verify-pr")
+        result = self.run_installer(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        installed = self.project / ".agents/skills"
+        self.assertEqual({p.name for p in installed.iterdir()}, {"prepare-issue", "verify-pr"})
+        for target in installed.iterdir():
+            self.assertTrue(target.is_symlink())
+            self.assertFalse(Path(os.readlink(target)).is_absolute())
+            self.assertEqual((target / "SKILL.md").resolve(), SOURCE / target.name / "SKILL.md")
+        result = self.run_installer(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_conflicting_copy_is_preserved_before_installing_other_links(self):
+        installed = self.project / ".agents/skills"
+        existing = installed / "verify-pr"
+        existing.mkdir(parents=True)
+        personal = existing / "SKILL.md"
+        personal.write_text("personal edits")
+        result = self.run_installer("--skill", "deliver-issue", "--skill", "verify-pr")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(existing), result.stderr)
+        self.assertEqual(personal.read_text(), "personal edits")
+        self.assertFalse(os.path.lexists(installed / "deliver-issue"))
+
+    def test_global_links_share_the_checkout_and_honor_pi_override(self):
+        installer = runpy.run_path(str(INSTALLER))
+        pi_root = self.project / "alternate pi"
+        with patch.object(Path, "home", return_value=self.project), patch.dict(
+            os.environ, {"PI_CODING_AGENT_DIR": str(pi_root)}
+        ):
+            self.assertEqual(installer["main"](["--global", "--skill", "team-code-review"]), 0)
+        shared = self.project / ".agents/skills/team-code-review"
+        pi = pi_root / "skills/team-code-review"
+        self.assertTrue(shared.is_symlink())
+        self.assertTrue(pi.is_symlink())
+        self.assertEqual((pi.parent / os.readlink(pi)).resolve(), shared.resolve())
+        self.assertEqual((pi / "SKILL.md").resolve(), SOURCE / "team-code-review/SKILL.md")
+
+    def test_listing_leaves_project_untouched(self):
+        result = self.run_installer("--list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            set(result.stdout.splitlines()),
+            {"prepare-issue", "deliver-issue", "team-code-review", "verify-pr"},
+        )
+        self.assertFalse((self.project / ".agents").exists())
+
+
+class InteractiveInstallTest(unittest.TestCase):
+    def run_installer(self, responses):
+        with tempfile.TemporaryDirectory(prefix="interactive skills ") as workspace:
+            project = Path(workspace)
+            fake_npx = project / "npx"
+            fake_npx.write_text(
+                '#!/usr/bin/env bash\nprintf "npx"\nprintf " <%s>" "$@"\nprintf "\n"\n'
+            )
+            fake_npx.chmod(0o755)
+            master, terminal = pty.openpty()
+            try:
+                os.write(master, responses)
+                result = subprocess.run(
+                    ["bash", str(INTERACTIVE_INSTALLER)],
+                    cwd=project,
+                    stdin=terminal,
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "PATH": f"{project}:{os.environ['PATH']}"},
+                    timeout=10,
+                )
+            finally:
+                os.close(master)
+                os.close(terminal)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [line[line.index("npx <"):] for line in result.stdout.splitlines() if "npx <" in line]
+
+    def test_companions_are_optional(self):
+        self.assertEqual(
+            self.run_installer(b"n\nn\n"),
+            [f"npx <skills@latest> <add> <{ROOT}>"],
+        )
+
+    def test_approved_companions_are_installed_in_order(self):
+        self.assertEqual(
+            self.run_installer(b"s\ns\n"),
+            [
+                f"npx <skills@latest> <add> <{ROOT}>",
+                "npx <skills@latest> <add> <mattpocock/skills>",
+                "npx <skills@latest> <add> <https://github.com/cursor/plugins/tree/main/pstack/skills>"
+                " <--skill> <how> <reflect> <correct>",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

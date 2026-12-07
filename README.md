@@ -24,6 +24,16 @@ cd dotfiles
 ./install.sh
 ```
 
+## Team skills for Codex and pi
+
+Clone the dotfiles checkout, then run the installer in a terminal from the project where you want the skills.
+
+```sh
+bash ~/Projects/dotfiles/setup/install_team_skills.sh
+```
+
+The installer opens the `npx skills` menu for the team skills, then offers the companion skills from Matt Pocock and Poteto. [Installation options](docs/agents/team-skills.md#instalação-interativa)
+
 ## Setup Options
 
 | Option | Description |
