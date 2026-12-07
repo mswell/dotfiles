@@ -8,7 +8,7 @@ Uma issue pronta vai direto para entrega, e um PR já aberto pode ir direto para
 | Ideia que precisa de escolhas | `$grill-me` | `/skill:grill-me` | Acordo sobre o comportamento esperado |
 | Iniciativa com decisões entre sessões | `$wayfinder` | `/skill:wayfinder` | Mapa e decisões no tracker |
 | Pedido definido | `$prepare-issue` | `/skill:prepare-issue` | Issue com consumidor, interface e aceite verificável |
-| Issue pronta | `$deliver-issue` | `/skill:deliver-issue` | Mudança testada e evidência do autor no PR |
+| Issue pronta | `$deliver-issue` | `/skill:deliver-issue` | Mudança testada, com rascunho local ou PR quando solicitado |
 | Revisão opcional do diff local ou de uma branch | `$team-code-review` | `/skill:team-code-review` | Achados por impacto para o autor |
 | PR aberto | `$verify-pr` | `/skill:verify-pr` | Parecer independente sobre a revisão verificada |
 
@@ -23,7 +23,14 @@ Para uma promessa de qualidade agregada em IA, combinem também conjunto de aval
 
 Em `deliver-issue`, a interface acordada na issue conduz o TDD: reproduzir o comportamento em um teste, vê-lo falhar pelo motivo esperado, fazer a menor mudança que o deixe verde e repetir por comportamento.
 A revisão do diff cobre a aderência à issue e às convenções do projeto.
-O autor exercita o caminho real e inclui a evidência no PR.
+O autor exercita o caminho real e inclui a evidência no rascunho local ou no PR, conforme o pedido de entrega.
+Na entrega local, a skill indica o worktree, a branch de destino e o comando para uma segunda leitura opcional.
+
+Ao escolher a base e antes de publicar, a `deliver-issue` confere se a entrega depende de uma mudança que ainda está em um PR aberto.
+Se a #102 precisar de um contrato que só existe no #101, a skill mostra a dependência e sugere abrir a #102 com base na branch do #101.
+A base muda para a branch do PR pai quando você confirma o empilhamento.
+Quando o pai entra, o PR filho passa a apontar para o destino original em uma atualização posterior.
+Alterar o mesmo arquivo pode indicar risco de conflito. A sugestão de empilhar exige uma dependência concreta.
 
 Quando quiser uma segunda leitura antes de abrir o PR, abra outra sessão de Codex ou pi **no mesmo checkout ou worktree** em que está implementando.
 Assim a sessão enxerga os commits da branch, o que está no índice, as edições sem commit e os arquivos novos.
@@ -36,7 +43,86 @@ Em `verify-pr`, outra sessão recebe a issue e o PR, compara o mesmo cenário na
 Os pareceres possíveis são `PASS`, `PASS+NOTES`, `FAIL` e `INCONCLUSIVE`.
 O parecer distingue resultados reproduzidos pelo verificador daqueles informados pelo autor ou pela CI.
 
-## Usar em outro projeto
+## Instalação interativa
+
+Com o dotfiles clonado em `~/Projects/dotfiles`, abra um terminal na raiz do projeto consumidor.
+
+```sh
+bash ~/Projects/dotfiles/setup/install_team_skills.sh
+```
+
+O instalador abre o seletor do `npx skills` com as skills do checkout.
+Depois, oferece o catálogo completo do Matt e a instalação das três skills da Poteto.
+Cada etapa opcional abre o próprio menu do CLI e instala a partir do repositório de origem. [Instalador skills](https://github.com/vercel-labs/skills#install-a-skill)
+
+1. Marque as skills do time com **Espaço** e confirme com **Enter**.
+2. Escolha **Project** para instalar no projeto atual ou **Global** para usar em qualquer projeto.
+3. No seletor de agentes, Codex e pi aparecem no grupo **Universal** e compartilham o diretório `.agents/skills`.
+   Se escolher também um agente com destino separado, como Claude Code, escolha **Symlink (Recommended)** quando o CLI mostrar **Installation method**.
+4. Confira os avisos de sobrescrita antes de confirmar.
+5. Se aceitar uma etapa opcional, escolha o mesmo escopo e os mesmos agentes usados para o time.
+
+Para instalar apenas o catálogo remoto do dotfiles, rode `npx skills@latest add mswell/dotfiles`.
+
+Para instalar a versão já publicada que inclui a `team-code-review` antes de ela entrar na branch padrão, use o mesmo seletor com a branch atual.
+
+```sh
+npx skills@latest add 'mswell/dotfiles#codex/team-code-review'
+```
+
+Use `npx skills@latest update` para buscar novas versões das skills já instaladas pelo CLI e execute `add` novamente para selecionar novas skills.
+
+## Skills de Matt Pocock
+
+Abra o catálogo completo diretamente do repositório do Matt e marque as skills que quiser no seletor.
+Para seguir o fluxo do time, selecione `grill-me`, `grilling`, `research`, `domain-modeling`, `prototype` e `wayfinder`.
+Escolha o mesmo escopo usado para as skills do time.
+
+```sh
+npx skills@latest add mattpocock/skills
+```
+
+Se uma versão anterior já estiver instalada no destino, o resumo do CLI pode mostrar `overwrites`.
+Confirme a substituição quando quiser que a versão desse destino venha do repositório do Matt.
+Depois, `npx skills@latest update` acompanha a origem de cada instalação.
+
+## Skills do pstack de Poteto
+
+Instale as três skills a partir do catálogo oficial do pstack.
+Escolha no menu o mesmo escopo e os mesmos agentes usados para as skills do time.
+
+```sh
+npx skills@latest add https://github.com/cursor/plugins/tree/main/pstack/skills \
+  --skill how reflect correct
+```
+
+Use `how` para entender como uma parte do código funciona e `reflect` para tirar aprendizados de uma sessão.
+Use `correct` quando um erro recorrente merecer uma mudança no código, num teste ou numa regra automatizada.
+Confira no resumo se alguma das três já existe e será substituída. [Catálogo oficial do pstack](https://github.com/cursor/plugins/tree/main/pstack/skills)
+
+## Links diretos para um checkout
+
+Clone o dotfiles em um caminho estável, como `~/Projects/dotfiles`.
+Rode o instalador a partir do projeto consumidor ou use `--global` para disponibilizar as skills em qualquer projeto.
+
+```sh
+python3 ~/Projects/dotfiles/setup/install_team_skills.py --list
+python3 ~/Projects/dotfiles/setup/install_team_skills.py --skill deliver-issue --skill team-code-review --skill verify-pr
+python3 ~/Projects/dotfiles/setup/install_team_skills.py --global
+```
+
+Por padrão, o instalador cria links na pasta `.agents/skills/` do projeto atual, que Codex e pi compartilham.
+Com `--global`, ele cria links em `~/.agents/skills/` e aponta as entradas do pi para essas mesmas skills.
+O pi usa `~/.pi/agent/skills/` ou a pasta de skills de `PI_CODING_AGENT_DIR`, se estiver configurada.
+Sem `--skill`, o instalador seleciona todo o catálogo deste checkout.
+Para usar as skills externas, siga os passos de [Matt Pocock](#skills-de-matt-pocock) e [Poteto](#skills-do-pstack-de-poteto).
+
+Se já houver uma cópia ou um link para outro destino, compare os arquivos e mova a instalação anterior para fora das pastas de descoberta antes de tentar novamente.
+Para atualizar uma skill, atualize o checkout do dotfiles e abra uma nova sessão de Codex ou use `/reload` no pi.
+Rode o instalador de novo para incluir skills novas.
+Cada link depende do caminho do checkout na máquina. Para distribuir arquivos versionados junto com o projeto consumidor, use o procedimento abaixo.
+
+## Versionar as skills em outro projeto
 
 Este checkout já fornece as skills em [`.agents/skills/`](../../.agents/skills).
 Codex e pi descobrem essa pasta a partir de um projeto confiável.
@@ -75,9 +161,6 @@ Use `prepare-issue` quando for hora de transformar a decisão em trabalho de imp
 `prepare-issue`, `deliver-issue`, `team-code-review` e `verify-pr` são mantidas pelo time.
 As referências de desenho são o [planejamento de Addy Osmani](https://github.com/addyosmani/agent-skills/tree/main/skills/planning-and-task-breakdown), a [implementação de Matt Pocock](https://github.com/mattpocock/skills/blob/5beb35b040e3de97e54fa9e386d7e42d15c295c2/skills/engineering/implement/SKILL.md) e a [verificação pré-merge de Lauren Tan](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/playbooks/shipping.md).
 As skills do time têm instruções próprias e funcionam sem instalar esses pacotes.
-
-As seis pastas importadas são `grill-me` e `grilling` de `skills/productivity/`, e `wayfinder`, `domain-modeling`, `research` e `prototype` de `skills/engineering/`.
-Ao atualizar, copie as mesmas pastas completas da revisão escolhida, confira as dependências referenciadas e mantenha a licença junto delas. [Revisão importada de Matt Pocock](https://github.com/mattpocock/skills/tree/5beb35b040e3de97e54fa9e386d7e42d15c295c2) · [Licença MIT](../../.agents/skills/LICENSE-mattpocock)
 
 ## Referências da revisão opcional
 

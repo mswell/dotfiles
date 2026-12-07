@@ -8,7 +8,7 @@ description: Turn a clear request or resolved decision map into a delivery-ready
 Read the request, the relevant code or product documentation, the project's tracker conventions, and any decisions already made.
 Find existing issues covering the same outcome and build on them.
 If a product choice changes the expected behavior, ask the person who owns it.
-Use [grill-me](../grill-me/SKILL.md) for an open-ended interview or [wayfinder](../wayfinder/SKILL.md) when dependent decisions span sessions.
+If available, use `grill-me` from Matt Pocock for an open-ended interview or `wayfinder` when dependent decisions span sessions.
 
 Write a ticket another engineer can pick up with the repository alone:
 
