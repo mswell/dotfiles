@@ -33,16 +33,32 @@ When there is no confirmed dependency, continue with the intended base. If PR me
 For work where an automated red test is impractical, record the reason and the repeatable observation used instead.
 For documentation or visual acceptance this may mean following the instructions in a clean environment or inspecting the rendered result.
 
-## Hand off the author's evidence
+## Verify as the author
 
 Exercise the issue's scenario through the consumer's real entry point.
 Record what ran, the input, expected and observed behavior, and any limits.
 For a statistical claim, run the agreed evaluation and report the metric against its threshold.
 
+## Run an independent code review
+
+Once implementation and author checks are ready, launch a fresh subagent to run `/team-code-review` before returning the local delivery or publishing the PR.
+Use the current harness's delegation mechanism and start the reviewer without the implementation conversation.
+Give it the issue and acceptance criteria, the actual worktree path, the target branch and base revision, and the HEAD to review.
+Ask it to read the skill and review the entire delivery against that base, including relevant staged, unstaged, and untracked files.
+The reviewer returns findings to the delivery session and leaves edits and publication to the delivering agent.
+
+Wait for the report and check the findings against the issue and code.
+Fix confirmed issues within scope and rerun the affected checks.
+Ask a fresh reviewer to look at any material behavior changes made in response.
+Bring unresolved findings and any remaining coverage gaps into the delivery summary or PR evidence as appropriate.
+
+If the harness has no subagent tool, use a supported fresh local session when one is available and collect its result in the delivery session.
+If neither is available, review the diff in the delivery session and report that independent review could not run.
+
+## Hand off the delivery
+
 Keep the branch, commits and PR limited to this issue.
 Honor the requested Git scope; when publication is authorized, push and open or update the matching PR with the issue, evidence and checks.
 If publication is outside the requested scope, provide the local result and PR draft, along with the issue reference, worktree path, target branch, and HEAD.
-Include a short optional handoff the user can paste into a second session in the same worktree: `$team-code-review` in Codex or `/skill:team-code-review` in pi, with the issue and target branch, asking to include relevant uncommitted changes.
-When the user requests a pre-PR review, honor that sequence and resume delivery with the findings they bring back.
 
 Once a PR is open, return its URL and head revision and point to `verify-pr` for independent acceptance verification.

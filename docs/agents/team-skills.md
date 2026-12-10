@@ -9,7 +9,7 @@ Uma issue pronta vai direto para entrega, e um PR já aberto pode ir direto para
 | Iniciativa com decisões entre sessões | `$wayfinder` | `/skill:wayfinder` | Mapa e decisões no tracker |
 | Pedido definido | `$prepare-issue` | `/skill:prepare-issue` | Issue com consumidor, interface e aceite verificável |
 | Issue pronta | `$deliver-issue` | `/skill:deliver-issue` | Mudança testada, com rascunho local ou PR quando solicitado |
-| Revisão opcional do diff local ou de uma branch | `$team-code-review` | `/skill:team-code-review` | Achados por impacto para o autor |
+| Revisão avulsa de um diff, branch ou PR | `$team-code-review` | `/skill:team-code-review` | Achados por impacto para o autor |
 | PR aberto | `$verify-pr` | `/skill:verify-pr` | Parecer independente sobre a revisão verificada |
 
 Por exemplo, no pi, use `/skill:deliver-issue <URL da issue>`.
@@ -24,7 +24,7 @@ Para uma promessa de qualidade agregada em IA, combinem também conjunto de aval
 Em `deliver-issue`, a interface acordada na issue conduz o TDD: reproduzir o comportamento em um teste, vê-lo falhar pelo motivo esperado, fazer a menor mudança que o deixe verde e repetir por comportamento.
 A revisão do diff cobre a aderência à issue e às convenções do projeto.
 O autor exercita o caminho real e inclui a evidência no rascunho local ou no PR, conforme o pedido de entrega.
-Na entrega local, a skill indica o worktree, a branch de destino e o comando para uma segunda leitura opcional.
+Na entrega local, a skill indica o worktree e a branch de destino.
 
 Ao escolher a base e antes de publicar, a `deliver-issue` confere se a entrega depende de uma mudança que ainda está em um PR aberto.
 Se a #102 precisar de um contrato que só existe no #101, a skill mostra a dependência e sugere abrir a #102 com base na branch do #101.
@@ -32,12 +32,10 @@ A base muda para a branch do PR pai quando você confirma o empilhamento.
 Quando o pai entra, o PR filho passa a apontar para o destino original em uma atualização posterior.
 Alterar o mesmo arquivo pode indicar risco de conflito. A sugestão de empilhar exige uma dependência concreta.
 
-Quando quiser uma segunda leitura antes de abrir o PR, abra outra sessão de Codex ou pi **no mesmo checkout ou worktree** em que está implementando.
-Assim a sessão enxerga os commits da branch, o que está no índice, as edições sem commit e os arquivos novos.
-No Codex, use `$team-code-review Revise esta entrega contra a branch de destino, incluindo o que ainda não fiz commit.`
-No pi, use `/skill:team-code-review Revise apenas minhas mudanças sem commit.`
-A sessão devolve os achados ao autor, que decide quais corrigir e pode pedir uma nova leitura.
-Essa etapa é opcional e também pode ser chamada depois que o PR estiver aberto. [Skill de revisão do time](../../.agents/skills/team-code-review/SKILL.md)
+Depois dos testes do autor, a `deliver-issue` chama `/team-code-review` em um subagente com contexto novo.
+O revisor recebe a issue, a base e o worktree da entrega e inclui no diff as mudanças relevantes ainda sem commit.
+Os achados voltam à sessão de entrega, que verifica as conclusões, corrige o que estiver no escopo e roda novamente os testes afetados antes de devolver a entrega ou publicar o PR.
+Você também pode chamar `/team-code-review` separadamente para revisar um diff, uma branch ou um PR. [Skill de revisão do time](../../.agents/skills/team-code-review/SKILL.md)
 
 Em `verify-pr`, outra sessão recebe a issue e o PR, compara o mesmo cenário na base comum e no head e relata o esperado e o observado.
 Os pareceres possíveis são `PASS`, `PASS+NOTES`, `FAIL` e `INCONCLUSIVE`.
@@ -142,7 +140,8 @@ rsync -ai ../dotfiles/.agents/skills/ .agents/skills/
 Nas instruções do projeto consumidor, indique o tracker e o glossário adotados.
 Para usar Wayfinder com GitHub, indique a seção “Wayfinding operations” deste guia nas instruções do projeto.
 Nas skills do Matt, uma chamada à ferramenta “Skill” significa carregar o `SKILL.md` da skill nomeada com o mecanismo disponível no agente.
-Em um host sem delegação, uma segunda sessão pode receber a investigação ou verificação e devolver o resultado.
+Em um harness sem subagentes, a entrega pode usar uma sessão local nova quando o harness oferecer esse recurso.
+Quando só houver revisão na sessão atual, a devolutiva informa essa limitação.
 
 ## Wayfinding operations
 
