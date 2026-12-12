@@ -45,9 +45,9 @@ Wait until GitHub confirms that the PR is merged before advancing.
 
 Once the merge is complete, update the local target base branch by fast-forwarding from the remote (switching back to the target base branch first if no dedicated worktree was used).
 Remove any dedicated worktree created for the completed ticket without force flags, preserving unrelated local edits.
-Delete the completed ticket's local branch with safe deletion (`git branch -d`).
-If safe deletion is refused specifically as not fully merged because the repository used a squash or rebase merge, confirm that the branch is not checked out in any worktree, that GitHub reports the PR as merged, and that the local branch still points to the exact merged PR head revision, then delete the branch ref atomically against that revision (`git update-ref -d refs/heads/<branch> <merged-head-oid>`) instead of blind force deletion.
-If the worktree or local branch cannot be cleaned up safely (for example due to uncommitted changes, extra local commits beyond the merged PR head, or a failed base sync), stop the loop before starting the next ticket and report the remaining state to the user.
+Before deleting the completed ticket's local branch, confirm that the branch is not checked out in any worktree, that GitHub reports the PR as merged, and that the local branch tip matches the exact merged PR head revision.
+If the local branch matches that revision, delete the branch ref atomically against it (`git update-ref -d refs/heads/<branch> <merged-head-oid>`) instead of using `git branch -d` (which can succeed based on upstream tracking rather than the target base) or blind force deletion (`-D`/`--force`).
+If the local branch tip differs from the merged PR head, or if base sync, worktree removal, or atomic branch deletion fails, preserve the branch, stop the loop before starting the next ticket, and report the remaining state to the user.
 
 If `verify-pr` returns `FAIL`, `INCONCLUSIVE`, or `PASS+NOTES` with a blocking condition, or if CI or merge fails, do not merge.
 Stop the loop and report the ticket, PR URL, verdict, and blocking evidence to the user.
