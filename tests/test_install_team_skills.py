@@ -127,22 +127,34 @@ class InteractiveInstallTest(unittest.TestCase):
                 os.close(terminal)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        return [line[line.index("npx <"):] for line in result.stdout.splitlines() if "npx <" in line]
+        calls = [line[line.index("npx <"):] for line in result.stdout.splitlines() if "npx <" in line]
+        return calls, result.stderr
 
     def test_companions_are_optional(self):
+        calls, prompts = self.run_installer(b"n\nn\nn\n")
+        self.assertIn("Instalar poteto/brainmaxxing? [s/N]", prompts)
+        self.assertEqual(calls, [f"npx <skills@latest> <add> <{ROOT}>"])
+
+    def test_brainmaxxing_can_be_installed_without_other_companions(self):
+        calls, _ = self.run_installer(b"n\nn\ns\n")
         self.assertEqual(
-            self.run_installer(b"n\nn\n"),
-            [f"npx <skills@latest> <add> <{ROOT}>"],
+            calls,
+            [
+                f"npx <skills@latest> <add> <{ROOT}>",
+                "npx <skills@latest> <add> <poteto/brainmaxxing>",
+            ],
         )
 
     def test_approved_companions_are_installed_in_order(self):
+        calls, _ = self.run_installer(b"s\ns\ns\n")
         self.assertEqual(
-            self.run_installer(b"s\ns\n"),
+            calls,
             [
                 f"npx <skills@latest> <add> <{ROOT}>",
                 "npx <skills@latest> <add> <mattpocock/skills>",
                 "npx <skills@latest> <add> <https://github.com/cursor/plugins/tree/main/pstack/skills>"
                 " <--skill> <how> <reflect> <correct>",
+                "npx <skills@latest> <add> <poteto/brainmaxxing>",
             ],
         )
 

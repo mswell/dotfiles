@@ -33,3 +33,7 @@ if confirm 'Instalar how, reflect e correct do pstack de Poteto?'; then
     npx skills@latest add https://github.com/cursor/plugins/tree/main/pstack/skills \
         --skill how reflect correct
 fi
+
+if confirm 'Instalar poteto/brainmaxxing?'; then
+    npx skills@latest add poteto/brainmaxxing
+fi

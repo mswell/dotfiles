@@ -57,8 +57,9 @@ bash ~/Projects/dotfiles/setup/install_team_skills.sh
 ```
 
 O instalador abre o seletor do `npx skills` com as skills do checkout.
-Depois, oferece o catálogo completo do Matt e a instalação das três skills da Poteto.
-Cada etapa opcional abre o próprio menu do CLI e instala a partir do repositório de origem. [Instalador skills](https://github.com/vercel-labs/skills#install-a-skill)
+Depois, oferece nesta ordem o catálogo de Matt Pocock, as três skills do pstack de Poteto e o catálogo [Brainmaxxing](#skills-de-brainmaxxing).
+Se recusar as três etapas, o instalador só abre o seletor do catálogo local.
+Cada etapa opcional aceita abre o próprio menu do CLI e instala a partir do repositório de origem. [Instalador skills](https://github.com/vercel-labs/skills#install-a-skill)
 
 1. Marque as skills do time com **Espaço** e confirme com **Enter**.
 2. Escolha **Project** para instalar no projeto atual ou **Global** para usar em qualquer projeto.
@@ -105,6 +106,18 @@ Use `how` para entender como uma parte do código funciona e `reflect` para tira
 Use `correct` quando um erro recorrente merecer uma mudança no código, num teste ou numa regra automatizada.
 Confira no resumo se alguma das três já existe e será substituída. [Catálogo oficial do pstack](https://github.com/cursor/plugins/tree/main/pstack/skills)
 
+## Skills de Brainmaxxing
+
+Aceite a última etapa opcional para abrir o catálogo [Brainmaxxing de Poteto](https://github.com/poteto/brainmaxxing), ou abra o seletor diretamente:
+
+```sh
+npx skills@latest add poteto/brainmaxxing
+```
+
+Escolha as skills, o mesmo escopo e os mesmos agentes usados para as skills do time.
+Os catálogos de pstack e Brainmaxxing oferecem `reflect`.
+Se selecionar as duas versões para o mesmo destino, confira os avisos de sobrescrita antes de confirmar.
+
 ## Links diretos para um checkout
 
 Clone o dotfiles em um caminho estável, como `~/Projects/dotfiles`.
@@ -120,7 +133,7 @@ Por padrão, o instalador cria links na pasta `.agents/skills/` do projeto atual
 Com `--global`, ele cria links em `~/.agents/skills/` e aponta as entradas do pi para essas mesmas skills.
 O pi usa `~/.pi/agent/skills/` ou a pasta de skills de `PI_CODING_AGENT_DIR`, se estiver configurada.
 Sem `--skill`, o instalador seleciona todo o catálogo deste checkout.
-Para usar as skills externas, siga os passos de [Matt Pocock](#skills-de-matt-pocock) e [Poteto](#skills-do-pstack-de-poteto).
+Para usar as skills externas, siga os passos de [Matt Pocock](#skills-de-matt-pocock), [pstack de Poteto](#skills-do-pstack-de-poteto) e [Brainmaxxing](#skills-de-brainmaxxing).
 
 Se já houver uma cópia ou um link para outro destino, compare os arquivos e mova a instalação anterior para fora das pastas de descoberta antes de tentar novamente.
 Para atualizar uma skill, atualize o checkout do dotfiles e abra uma nova sessão de Codex ou use `/reload` no pi.
