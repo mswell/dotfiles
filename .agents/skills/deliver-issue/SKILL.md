@@ -8,6 +8,7 @@ description: Deliver a ready issue on a branch through test-driven implementatio
 Read the issue and state its title, intended behavior, agreed test interface and dependencies.
 A test interface named in an approved issue counts as agreed.
 Resolve facts from the repository; ask about a missing decision when it changes the acceptance criteria or which behavior to test.
+When a decision or review trade-off needs user input, explain what each option changes in practice and call out material risks or maintenance costs.
 Check the intended base, current worktree, existing branch and PR so a retry resumes the same work and preserves unrelated edits.
 
 ## Check for an open PR dependency
