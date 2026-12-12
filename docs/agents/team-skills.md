@@ -43,12 +43,20 @@ Os pareceres possíveis são `PASS`, `PASS+NOTES`, `FAIL` e `INCONCLUSIVE`.
 O parecer distingue resultados reproduzidos pelo verificador daqueles informados pelo autor ou pela CI.
 
 Em `deliver-spec`, o orquestrador lê uma issue pai/spec no GitHub e executa seus tickets abertos um por vez, respeitando as dependências declaradas.
-Para cada ticket, ele mantém apenas o estado leve da rodada na sessão pai, delega a implementação para uma sessão filha limpa de `deliver-issue` (preservando o `team-code-review` interno) e delega a verificação para outra sessão filha independente de `verify-pr`.
+Para cada ticket, ele mantém o estado da rodada e um dossiê compacto na sessão pai, delega a implementação para uma sessão filha limpa de `deliver-issue` (preservando o `team-code-review` interno) e delega a verificação para outra sessão filha independente de `verify-pr`.
 Ao relançar a skill, o GitHub indica quais tickets já concluíram, quais têm PR aberto para verificar e quais ainda precisam de implementação.
 Um `FAIL` ou falha de CI após parecer positivo permite até duas correções no mesmo PR, cada uma seguida de nova verificação independente.
 Ao pausar, a skill registra o motivo, as tentativas e o que destrava a retomada em um comentário no PR, ou na issue se ainda não houver PR aberto.
 Quando o harness não suporta isolamento real para o verificador, o fluxo bloqueia o auto-merge e entrega o PR aberto para revisão humana.
 Em `PASS` ou `PASS+NOTES` sem bloqueios e com CI verde, o orquestrador aciona o auto-merge respeitando a estratégia padrão e as proteções do repositório, aguarda a efetivação do merge, sincroniza a base local e limpa a branch e o worktree do ticket antes de iniciar o próximo.
+O dossiê reúne achados de revisão, pareceres, notas, tentativas e atritos de CI ou ambiente por ticket, com registros no GitHub para retomar a coleta em outra sessão.
+Ao concluir a spec, a skill usa o dossiê para propor aprendizados e pede aprovação antes de aplicar.
+Para refletir também em caso de pausa, peça "reflita mesmo se a rodada pausar" na chamada.
+Para autorizar a aplicação sem uma confirmação adicional, peça "aplique diretamente as propostas de aprendizado" na mesma chamada.
+Regras do projeto vão para um PR dedicado de `AGENTS.md`.
+Melhorias reutilizáveis vão para um PR separado em `mswell/dotfiles`.
+A skill sincroniza cópias locais compatíveis e preserva instalações via symlink.
+A reflexão funciona sem transcrições locais, sem a instalação opcional de Brainmaxxing e sem exigir um vault `brain/`.
 `deliver-issue`, `team-code-review` e `verify-pr` continuam independentes para uso avulso fora de `deliver-spec`. [Skill de entrega de spec](../../.agents/skills/deliver-spec/SKILL.md)
 
 ## Instalação interativa
