@@ -9,6 +9,7 @@ Uma issue pronta vai direto para entrega, e um PR já aberto pode ir direto para
 | Iniciativa com decisões entre sessões | `$wayfinder` | `/skill:wayfinder` | Mapa e decisões no tracker |
 | Pedido definido | `$prepare-issue` | `/skill:prepare-issue` | Issue com consumidor, interface e aceite verificável |
 | Issue pronta | `$deliver-issue` | `/skill:deliver-issue` | Mudança testada, com rascunho local ou PR quando solicitado |
+| Spec no GitHub com tickets e dependências | `$deliver-spec` | `/skill:deliver-spec` | Entrega sequencial com verificação isolada e auto-merge protegido |
 | Revisão avulsa de um diff, branch ou PR | `$team-code-review` | `/skill:team-code-review` | Achados por impacto para o autor |
 | PR aberto | `$verify-pr` | `/skill:verify-pr` | Parecer independente sobre a revisão verificada |
 
@@ -40,6 +41,12 @@ Você também pode chamar `/team-code-review` separadamente para revisar um diff
 Em `verify-pr`, outra sessão recebe a issue e o PR, compara o mesmo cenário na base comum e no head e relata o esperado e o observado.
 Os pareceres possíveis são `PASS`, `PASS+NOTES`, `FAIL` e `INCONCLUSIVE`.
 O parecer distingue resultados reproduzidos pelo verificador daqueles informados pelo autor ou pela CI.
+
+Em `deliver-spec`, o orquestrador lê uma issue pai/spec no GitHub e executa seus tickets abertos um por vez, respeitando as dependências declaradas.
+Para cada ticket, ele mantém apenas o estado leve da rodada na sessão pai, delega a implementação para uma sessão filha limpa de `deliver-issue` (preservando o `team-code-review` interno) e delega a verificação para outra sessão filha independente de `verify-pr`.
+Quando o harness não suporta isolamento real para o verificador, o fluxo bloqueia o auto-merge e entrega o PR aberto para revisão humana.
+Em `PASS` ou `PASS+NOTES` sem bloqueios e com CI verde, o orquestrador aciona o auto-merge respeitando a estratégia padrão e as proteções do repositório, aguarda a efetivação do merge, sincroniza a base local e limpa a branch e o worktree do ticket antes de iniciar o próximo.
+`deliver-issue`, `team-code-review` e `verify-pr` continuam independentes para uso avulso fora de `deliver-spec`. [Skill de entrega de spec](../../.agents/skills/deliver-spec/SKILL.md)
 
 ## Instalação interativa
 
@@ -105,7 +112,7 @@ Rode o instalador a partir do projeto consumidor ou use `--global` para disponib
 
 ```sh
 python3 ~/Projects/dotfiles/setup/install_team_skills.py --list
-python3 ~/Projects/dotfiles/setup/install_team_skills.py --skill deliver-issue --skill team-code-review --skill verify-pr
+python3 ~/Projects/dotfiles/setup/install_team_skills.py --skill deliver-issue --skill deliver-spec --skill team-code-review --skill verify-pr
 python3 ~/Projects/dotfiles/setup/install_team_skills.py --global
 ```
 
@@ -157,7 +164,7 @@ Use `prepare-issue` quando for hora de transformar a decisão em trabalho de imp
 
 ## Origem e atualização
 
-`prepare-issue`, `deliver-issue`, `team-code-review` e `verify-pr` são mantidas pelo time.
+`prepare-issue`, `deliver-issue`, `deliver-spec`, `team-code-review` e `verify-pr` são mantidas pelo time.
 As referências de desenho são o [planejamento de Addy Osmani](https://github.com/addyosmani/agent-skills/tree/main/skills/planning-and-task-breakdown), a [implementação de Matt Pocock](https://github.com/mattpocock/skills/blob/5beb35b040e3de97e54fa9e386d7e42d15c295c2/skills/engineering/implement/SKILL.md) e a [verificação pré-merge de Lauren Tan](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/playbooks/shipping.md).
 As skills do time têm instruções próprias e funcionam sem instalar esses pacotes.
 

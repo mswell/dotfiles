@@ -74,9 +74,31 @@ class InstallTeamSkillsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             set(result.stdout.splitlines()),
-            {"prepare-issue", "deliver-issue", "team-code-review", "verify-pr"},
+            {"prepare-issue", "deliver-issue", "deliver-spec", "team-code-review", "verify-pr"},
         )
         self.assertFalse((self.project / ".agents").exists())
+
+    def test_deliver_spec_installs_locally_and_globally(self):
+        local = self.run_installer("--skill", "deliver-spec")
+        self.assertEqual(local.returncode, 0, local.stderr)
+        local_link = self.project / ".agents/skills/deliver-spec"
+        self.assertTrue(local_link.is_symlink())
+        self.assertFalse(Path(os.readlink(local_link)).is_absolute())
+        self.assertEqual((local_link / "SKILL.md").resolve(), SOURCE / "deliver-spec/SKILL.md")
+
+        installer = runpy.run_path(str(INSTALLER))
+        home_root = self.project / "global home"
+        pi_root = self.project / "global pi"
+        with patch.object(Path, "home", return_value=home_root), patch.dict(
+            os.environ, {"PI_CODING_AGENT_DIR": str(pi_root)}
+        ):
+            self.assertEqual(installer["main"](["--global", "--skill", "deliver-spec"]), 0)
+        shared = home_root / ".agents/skills/deliver-spec"
+        pi = pi_root / "skills/deliver-spec"
+        self.assertTrue(shared.is_symlink())
+        self.assertTrue(pi.is_symlink())
+        self.assertEqual((pi.parent / os.readlink(pi)).resolve(), shared.resolve())
+        self.assertEqual((pi / "SKILL.md").resolve(), SOURCE / "deliver-spec/SKILL.md")
 
 
 class InteractiveInstallTest(unittest.TestCase):
