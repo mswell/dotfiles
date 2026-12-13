@@ -102,25 +102,46 @@ class InstallTeamSkillsTest(unittest.TestCase):
 
 
 class InteractiveInstallTest(unittest.TestCase):
-    def run_installer(self, responses):
+    def run_installer(self, responses, *, via_npx=False):
         with tempfile.TemporaryDirectory(prefix="interactive skills ") as workspace:
             project = Path(workspace)
+            command = ["bash", str(INTERACTIVE_INSTALLER)]
+            if via_npx:
+                package = subprocess.run(
+                    ["npm", "pack", "--json", "--pack-destination", str(project)],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(package.returncode, 0, package.stderr)
+                archive, = project.glob("*.tgz")
+                command = [
+                    "npm", "exec", "--yes", "--offline", "--cache", str(project / "npm-cache"),
+                    "--package", str(archive), "--", "dotfiles",
+                ]
             fake_npx = project / "npx"
             fake_npx.write_text(
-                '#!/usr/bin/env bash\nprintf "npx"\nprintf " <%s>" "$@"\nprintf "\n"\n'
+                '#!/usr/bin/env bash\n'
+                '[[ "$PWD" -ef "$TEST_PROJECT" ]] || exit 23\n'
+                'printf "npx"\nprintf " <%s>" "$@"\nprintf "\n"\n'
             )
             fake_npx.chmod(0o755)
             master, terminal = pty.openpty()
             try:
                 os.write(master, responses)
                 result = subprocess.run(
-                    ["bash", str(INTERACTIVE_INSTALLER)],
+                    command,
                     cwd=project,
                     stdin=terminal,
                     capture_output=True,
                     text=True,
-                    env={**os.environ, "PATH": f"{project}:{os.environ['PATH']}"},
-                    timeout=10,
+                    env={
+                        **os.environ,
+                        "PATH": f"{project}:{os.environ['PATH']}",
+                        "TEST_PROJECT": str(project),
+                    },
+                    timeout=30,
                 )
             finally:
                 os.close(master)
@@ -129,6 +150,19 @@ class InteractiveInstallTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [line[line.index("npx <"):] for line in result.stdout.splitlines() if "npx <" in line]
         return calls, result.stderr
+
+    def test_npx_package_runs_the_interactive_installer_from_the_consumer(self):
+        calls, prompts = self.run_installer(b"n\ns\nn\n", via_npx=True)
+        self.assertIn("Abrir o catálogo de skills de Matt Pocock? [s/N]", prompts)
+        self.assertIn("Instalar poteto/brainmaxxing? [s/N]", prompts)
+        self.assertEqual(
+            calls,
+            [
+                "npx <skills@latest> <add> <mswell/dotfiles>",
+                "npx <skills@latest> <add> <https://github.com/cursor/plugins/tree/main/pstack/skills>"
+                " <--skill> <how> <reflect> <correct>",
+            ],
+        )
 
     def test_companions_are_optional(self):
         calls, prompts = self.run_installer(b"n\nn\nn\n")
