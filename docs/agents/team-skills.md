@@ -61,16 +61,24 @@ A reflexão funciona sem transcrições locais, sem a instalação opcional de B
 
 ## Instalação interativa
 
-Com o dotfiles clonado em `~/Projects/dotfiles`, abra um terminal na raiz do projeto consumidor.
+Na raiz do projeto onde quer instalar as skills, rode o comando abaixo em um terminal com Node.js, npm e Bash.
+Não precisa clonar o dotfiles antes.
+
+```sh
+npx github:mswell/dotfiles
+```
+
+O instalador abre o seletor do `npx skills` com as skills do time a partir do GitHub.
+Depois, oferece nesta ordem o catálogo de Matt Pocock, as três skills do pstack de Poteto e o catálogo [Brainmaxxing](#skills-de-brainmaxxing).
+Se recusar as três etapas, só o seletor das skills do time é aberto.
+Cada etapa opcional aceita abre o próprio menu do CLI e instala a partir do repositório de origem.
+[Instalador skills](https://github.com/vercel-labs/skills#install-a-skill)
+
+Para usar as skills de um checkout local no lugar do catálogo do GitHub, rode o mesmo instalador pelo caminho do checkout:
 
 ```sh
 bash ~/Projects/dotfiles/setup/install_team_skills.sh
 ```
-
-O instalador abre o seletor do `npx skills` com as skills do checkout.
-Depois, oferece nesta ordem o catálogo de Matt Pocock, as três skills do pstack de Poteto e o catálogo [Brainmaxxing](#skills-de-brainmaxxing).
-Se recusar as três etapas, o instalador só abre o seletor do catálogo local.
-Cada etapa opcional aceita abre o próprio menu do CLI e instala a partir do repositório de origem. [Instalador skills](https://github.com/vercel-labs/skills#install-a-skill)
 
 1. Marque as skills do time com **Espaço** e confirme com **Enter**.
 2. Escolha **Project** para instalar no projeto atual ou **Global** para usar em qualquer projeto.

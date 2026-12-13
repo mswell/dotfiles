@@ -11,7 +11,11 @@ if ! command -v npx >/dev/null 2>&1; then
     exit 1
 fi
 
-dotfiles_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ "${1:-}" == "--remote" ]]; then
+    catalog=mswell/dotfiles
+else
+    catalog=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+fi
 
 confirm() {
     local answer
@@ -23,7 +27,7 @@ confirm() {
 }
 
 printf '%s\n' 'Skills do time' 'Para as etapas opcionais, use o mesmo escopo e os mesmos agentes.'
-npx skills@latest add "$dotfiles_root"
+npx skills@latest add "$catalog"
 
 if confirm 'Abrir o catálogo de skills de Matt Pocock?'; then
     npx skills@latest add mattpocock/skills

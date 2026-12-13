@@ -1,6 +1,12 @@
 {
   "name": "dotfiles",
+  "version": "0.0.0",
   "private": true,
+  "bin": "./setup/install_team_skills.cjs",
+  "files": [
+    "setup/install_team_skills.cjs",
+    "setup/install_team_skills.sh"
+  ],
   "scripts": {
     "typecheck": "bash tests/typecheck.sh",
     "test": "bash tests/run.sh"
