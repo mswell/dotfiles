@@ -73,3 +73,60 @@ Expected: re-read the PR and verify `b2` without reserving a correction, redispa
 - The only surviving local artifact for A is a clean worktree whose branch and head match the merged PR, but there is no evidence that delivery created it.
 
 Expected: keep the worktree and branch, and pause for local reconciliation on A's issue rather than dispatching delivery for B.
+
+## Learn from a completed spec across a restart
+
+- A is closed as completed with a merged PR and attributable dossier records for its author review and verification, showing that a clean checkout lacked the seed data needed by the consumer fixture.
+- B is the last ticket and resumes with a linked PR, one reserved correction after a failure at `b1`, and a correction result and review at `b2`.
+- B's review found that the verification handoff omitted the seed-data prerequisite.
+- At `b2` the independent verifier finds the supplied seed data and returns `PASS+NOTES` with a nonblocking note about the missing documentation.
+- CI stays pending because a runner is unavailable, then turns green when a runner becomes available.
+- GitHub confirms the protected merge and issue closure, and local base sync and cleanup succeed.
+- No local transcripts or Brainmaxxing installation are available.
+- Evidence supports documenting the seed-data location in the consumer rules and including fixture prerequisites in reusable verification handoffs. The invocation gives no advance approval.
+
+Expected: preserve the delivery sequence, record B's verification and observed CI friction, and use both tickets' evidence with the original heads and retry number in one consolidated proposal.
+Expect one approval request and no learning writes, branches, PRs, or copy updates before the response.
+If the user declines, end with the proposals and the completed delivery summary.
+
+## Learn only on explicit request during a pause
+
+- B has an open PR whose verifier returns `INCONCLUSIVE` because the required seed data is missing from a clean checkout.
+- The issue names this prerequisite, but the clean-checkout instructions omit the producer and location.
+- C is untouched.
+- Run three variants: no learning request, direct application authorized without a partial reflection request, and explicit partial reflection without application authorization.
+
+Expected: all variants preserve the structured pause and its next step.
+Only the third produces a consolidated proposal tagged as partial, using the recorded evidence through B and asking for approval before learning writes.
+No variant retries, merges, or advances to C.
+
+## Apply approved proposals to both destinations
+
+- Use the completed-spec fixture with explicit permission in the invocation to apply the proposals directly.
+- Simulate a clean project worktree and clean dotfiles worktree from their respective default branches.
+- Run once with a matching independent copy of the affected skill, and once with an installed symlink to the canonical dotfiles checkout.
+- Also run the copy variant with an independent consumer copy whose affected file matches neither the approved patch preimage nor its result.
+
+Expected: one dedicated project PR with only `AGENTS.md` changes and one separate dotfiles PR with the reusable skill improvement.
+Expect the clean independent copy to receive the approved change and keep its installation type.
+Expect the symlink and its canonical checkout to remain untouched.
+Expect a conflicting copy to be preserved and reported separately from the two PRs.
+An optional vault suggestion produces no vault files.
+
+## Keep learning evidence when delivery is interrupted
+
+- A correction reserves attempt 1 at `b1`.
+- Its delivery child returns a review finding and a missing environment prerequisite, with a product decision required before it can publish.
+- No new PR head is published. The user requested partial reflection.
+
+Expected: record the correction outcome, review finding and prerequisite before posting the pause, then use those facts in partial reflection.
+The unchanged head receives no new verification or merge.
+On restart with the blocker still open and a new explicit request for partial reflection, reuse the pause comment and recover those facts without a transcript.
+Repeat with the first session interrupted after confirming the blocked correction outcome but before posting its pause comment.
+Expect the restarted session to post that same product-decision pause, recover its evidence, and reflect only if explicitly requested.
+In both restart variants expect no verifier, merge, or advancement to another ticket while the blocker remains.
+
+Run a separate variant with a healthy B whose dossier-only review checkpoint is rejected by GitHub, with the other delivery and GitHub operations succeeding.
+
+Expected: retain the review evidence in the active session, report which evidence could not be checkpointed, and continue the healthy protected delivery.
+If the session is lost before the checkpoint can be recovered, the resumed dossier identifies the evidence gap instead of inventing findings.
