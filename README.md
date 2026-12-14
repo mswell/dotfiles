@@ -24,7 +24,7 @@ cd dotfiles
 ./install.sh
 ```
 
-## Team skills for Codex and pi
+## Team skills
 
 Run this from the project where you want the skills, with Node.js, npm, and Bash available.
 No dotfiles checkout is needed.
@@ -33,7 +33,8 @@ No dotfiles checkout is needed.
 npx github:mswell/dotfiles
 ```
 
-The installer opens the `npx skills` menu for the team skills, then offers the optional catalogs from Matt Pocock and Poteto.
+Choose which agents to install for in the `npx skills` menu, including Claude Code, Codex, and Pi.
+The installer then offers the optional catalogs from Matt Pocock and Poteto.
 [Installation options](docs/agents/team-skills.md#instalação-interativa)
 
 ## Setup Options
