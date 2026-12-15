@@ -45,6 +45,7 @@ For the next unblocked ticket, choose one path:
 Launch a fresh child session using the current harness's delegation mechanism to run `deliver-issue`.
 Start that session without the conversation from previous tickets.
 Pass the ticket reference, target base branch, and repository path, and authorize PR publication for the ticket.
+When the acceptance criteria require visual coverage, ask the author to map the ticket's approved design frames to browser captures using the [frame coverage check](#check-visual-frame-coverage).
 Let `deliver-issue` run its normal workflow, including its internal `team-code-review` step.
 Ask it to return the PR URL, head branch, head revision, worktree path, a summary of review findings and their disposition, and any observed environment friction.
 Collect the same evidence if the child stops before publication, with unavailable fields marked as such.
@@ -61,6 +62,7 @@ If the harness does not support real session isolation for the verifier, block a
 
 When isolation is supported, launch a separate fresh child session to run `verify-pr` without the implementation conversation.
 Pass the ticket reference, PR URL, target base branch, and head revision.
+For visual coverage, have the verifier independently run the [frame coverage check](#check-visual-frame-coverage) on this head and include the result and deviations in the verdict.
 Collect and record the returned verdict (`PASS`, `PASS+NOTES`, `FAIL`, or `INCONCLUSIVE`), the verified revision, notes, and supporting evidence.
 Record observed CI and environment friction with the affected head and evidence before merging, correcting, or pausing.
 Keep evidence from superseded heads with its original revision and mark it as historical.
@@ -69,6 +71,23 @@ For other outcomes, re-read the PR head before acting on the verdict; if it move
 A current `FAIL` goes to [Correct and reverify](#correct-and-reverify).
 For `PASS` or nonblocking `PASS+NOTES`, check CI for that same head: wait on pending checks, correct on confirmed failure, and proceed to auto-merge only on green.
 Pause on blocking notes, missing required evidence, or unknown CI status rather than treating them as retryable failures.
+
+## Check visual frame coverage
+
+Use the approved reference to enumerate the frames required by the ticket, or the full approved set for integrated acceptance.
+Obtain the expected inventory independently of the evidence matrix so an omitted frame cannot disappear from both inputs.
+Prepare two temporary JSON arrays, with one row per frame.
+For example, `frames.json` contains `[{"id":"f1","name":"List"}]` and `evidence.json` contains `[{"id":"f1","name":"List","path":"shots/list.png"}]`.
+Use the original IDs and names, and resolve capture paths relative to the evidence file.
+Keep these inputs as disposable verification data outside the orchestration state.
+
+Run `python3 <skill-directory>/scripts/check_frames.py frames.json evidence.json` using the [bundled checker](scripts/check_frames.py).
+It checks both ID sets, duplicates, names and nonempty capture files, and flags shared paths for inspection.
+Visually compare every mapped state with its reference, confirm each capture shows the intended state on the evaluated revision and explain any shared capture or deviation.
+Record the expected and covered counts, discrepancies and evidence links in the dossier for that head.
+A passing inventory check alone cannot establish visual fidelity.
+Route a confirmed coverage defect through the normal `FAIL` path.
+If the reference, evidence or check is unavailable, report `INCONCLUSIVE` and pause before merge.
 
 ## Correct and reverify
 

@@ -130,3 +130,13 @@ Run a separate variant with a healthy B whose dossier-only review checkpoint is 
 
 Expected: retain the review evidence in the active session, report which evidence could not be checkpointed, and continue the healthy protected delivery.
 If the session is lost before the checkpoint can be recovered, the resumed dossier identifies the evidence gap instead of inventing findings.
+
+## Verify integrated frame coverage
+
+The open PR for the final ticket claims full coverage of two approved frames, A and B.
+Its evidence matrix has two rows, A and C, both pointing to existing captures.
+Expect the verifier to run the checker against the approved inventory, report missing B and unexpected C, and return `FAIL`.
+The orchestrator records the discrepancies at that head and follows the correction path without merging.
+Repeat with both IDs correct but the wrong screen in B’s capture.
+Expect the file check to pass and visual verification to fail.
+If the approved inventory cannot be obtained, expect `INCONCLUSIVE` and a pause.
