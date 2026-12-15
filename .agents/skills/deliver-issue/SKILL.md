@@ -60,6 +60,7 @@ If neither is available, review the diff in the delivery session and report that
 
 Keep the branch, commits and PR limited to this issue.
 Honor the requested Git scope; when publication is authorized, push and open or update the matching PR with the issue, evidence and checks.
+When passing PR or comment bodies to CLI commands like `gh pr create` or `gh pr comment`, use a single-quoted heredoc (`<<'EOF'`) or `--body-file` instead of double-quoted strings so shell metacharacters and backticks are not executed.
 If publication is outside the requested scope, provide the local result and PR draft, along with the issue reference, worktree path, target branch, and HEAD.
 
 Once a PR is open, return its URL and head revision and point to `verify-pr` for independent acceptance verification.
