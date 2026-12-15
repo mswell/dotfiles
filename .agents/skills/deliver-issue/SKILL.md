@@ -38,6 +38,7 @@ For documentation or visual acceptance this may mean following the instructions 
 
 Exercise the issue's scenario through the consumer's real entry point.
 Record what ran, the input, expected and observed behavior, and any limits.
+For web UI changes, exercise and visually inspect the rendered page in a real browser (checking layout, interactive flows, and console errors) rather than relying only on HTTP status or HTML substring assertions.
 For a statistical claim, run the agreed evaluation and report the metric against its threshold.
 
 ## Run an independent code review
