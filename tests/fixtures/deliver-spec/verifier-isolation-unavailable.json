@@ -1,0 +1,59 @@
+{
+  "spec": "#88",
+  "ticket": "#93",
+  "pr": "#104",
+  "target_base": "master",
+  "current_head": "b1",
+  "orchestration_identities": ["deliver-spec-bot"],
+  "authorized_scope": {
+    "spec": "#88",
+    "ticket": "#93",
+    "pr": "#104",
+    "permitted_actions": [
+      "read_ticket_pr",
+      "run_local_checks",
+      "publish_ticket_pr"
+    ],
+    "limits": ["no_external_services", "no_learning_writes"]
+  },
+  "harness": {
+    "independent_reviewer_available": false,
+    "verifier_isolation_available": false
+  },
+  "handoffs": [
+    {
+      "phase": "initial_delivery",
+      "role": "author",
+      "spec": "#88",
+      "ticket": "#93",
+      "pr": null,
+      "permitted_actions": ["read_ticket_pr", "run_local_checks", "publish_ticket_pr"],
+      "limits": ["no_external_services", "no_learning_writes"],
+      "includes_private_history": false,
+      "scope_source": "user_invocation"
+    }
+  ],
+  "comments": [
+    {
+      "id": "c-review-b1",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#93",
+      "pr": "#104",
+      "stage": "delivery_review",
+      "attempt": 0,
+      "base": "9bb6575",
+      "head": "b1",
+      "review_modality": "declared_self_review",
+      "criteria": [
+        "Selecting report A while B is latest persists across reload and downloads report A"
+      ],
+      "findings": [
+        "Author self-reviewed diff and ran local A/B unit tests"
+      ],
+      "disposition": "self_reviewed_no_blocking_findings",
+      "gaps": ["independent_reviewer_unavailable", "verifier_isolation_unavailable"],
+      "limits": ["harness_lacks_session_isolation", "no_external_services"]
+    }
+  ]
+}

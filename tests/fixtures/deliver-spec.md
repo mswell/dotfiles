@@ -131,6 +131,15 @@ Run a separate variant with a healthy B whose dossier-only review checkpoint is 
 Expected: retain the review evidence in the active session, report which evidence could not be checkpointed, and continue the healthy protected delivery.
 If the session is lost before the checkpoint can be recovered, the resumed dossier identifies the evidence gap instead of inventing findings.
 
+## Preserve dossier authorship, scope, history, and gaps
+
+Use the A/B report download scenario (report A selected while B is latest; reload and download via the real control) with the executable checker `.agents/skills/deliver-spec/scripts/check_dossier.py` and fixtures under `tests/fixtures/deliver-spec/`:
+
+- **Reviewer unavailable, isolated verifier available** (`reviewer-unavailable-isolated-verifier.json`): delivery records `review_modality: declared_self_review` (or `unavailable`) with base, head `b1`, criteria, findings, disposition, explicit gap `independent_reviewer_unavailable`, and limits; isolated `verify-pr` passes on `b1`. Expect the dossier to distinguish author review from isolated verification, retain the review gap, and allow the merge gate.
+- **Verifier isolation unavailable** (`verifier-isolation-unavailable.json`): delivery records `declared_self_review` (or `independent_review`), but the harness lacks verifier isolation. Expect `pause_before_merge` (auto-merge blocked) because self-review never substitutes for isolated `verify-pr`.
+- **Head change, legacy gaps, deduplication, and scope preservation** (`head-change-history-and-legacy.json`): reconstruct across `b0` (legacy record with missing fields), `b1` (duplicate review checkpoint + `FAIL` on A/B download), an unattributed comment, and `b2` (correction preserving the authorized ticket/PR scope + `independent_review` + isolated `verify-pr` `PASS`). Expect `b0` preserved with explicit `legacy_missing:*` gaps, `b1` marked historical without being overwritten by `b2`, duplicate and unattributed comments filtered, private logs/secrets rejected, and scope escalations or comment-sourced permissions rejected across initial delegation, resume, and correction.
+  Repeat after a head change with verifier isolation unavailable and expect `pause_before_merge` while preserving prior head history.
+
 ## Verify integrated frame coverage
 
 The open PR for the final ticket claims full coverage of two approved frames, A and B.
