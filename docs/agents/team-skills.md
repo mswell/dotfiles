@@ -56,7 +56,8 @@ Um `FAIL` ou falha de CI após parecer positivo permite até duas correções no
 Ao pausar, a skill registra o motivo, as tentativas e o que destrava a retomada em um comentário no PR, ou na issue se ainda não houver PR aberto.
 Quando o harness não suporta isolamento real para o verificador, o fluxo bloqueia o auto-merge e entrega o PR aberto para revisão humana.
 Em `PASS` ou `PASS+NOTES` sem bloqueios e com CI verde, o orquestrador aciona o auto-merge respeitando a estratégia padrão e as proteções do repositório, aguarda a efetivação do merge, sincroniza a base local e limpa a branch e o worktree do ticket antes de iniciar o próximo.
-O dossiê reúne achados de revisão, pareceres, notas, tentativas e atritos de CI ou ambiente por ticket, com registros no GitHub para retomar a coleta em outra sessão.
+O dossiê reúne modalidade da revisão (`independent_review`, `declared_self_review` ou `unavailable`), base e head, critérios, achados e destino, lacunas explícitas (inclusive em registros legados), limites aplicáveis, pareceres independentes, tentativas e atritos de CI ou ambiente por ticket, preservando o histórico entre mudanças de head e o escopo autorizado do par ticket/PR sem repetir entradas equivalentes nem publicar logs privados (validável com `.agents/skills/deliver-spec/scripts/check_dossier.py`).
+Autorrevisão declarada nunca substitui `verify-pr` isolada: se faltar isolamento do verificador, o fluxo pausa antes do merge.
 Ao concluir a spec, a skill usa o dossiê para propor aprendizados e pede aprovação antes de aplicar.
 Para refletir também em caso de pausa, peça "reflita mesmo se a rodada pausar" na chamada.
 Para autorizar a aplicação sem uma confirmação adicional, peça "aplique diretamente as propostas de aprendizado" na mesma chamada.

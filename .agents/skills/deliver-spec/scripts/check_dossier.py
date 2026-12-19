@@ -1,0 +1,523 @@
+"""Validate deliver-spec dossier authorship, scope preservation, history, and gaps."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+
+VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
+VALID_VERDICTS = ("PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE")
+VALID_STAGES = ("delivery_review", "verification", "correction_reservation", "correction_outcome", "pause", "merge_intent")
+VALID_HANDOFF_PHASES = ("initial_delivery", "resume", "correction", "verification")
+
+FORBIDDEN_PRIVATE_KEYS = frozenset(
+    {"raw_log", "raw_logs", "private_log", "private_logs", "private_transcript", "transcript"}
+)
+
+PRIVATE_PATTERNS = (
+    ("private key material", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{10,}\b")),
+    ("bearer token", re.compile(r"\bBearer\s+[A-Za-z0-9._-]{10,}\b")),
+    ("API secret token", re.compile(r"\b(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{10,}\b")),
+    ("private transcript file", re.compile(r"transcript(?:_full)?\.jsonl", re.IGNORECASE)),
+    ("private local agent path", re.compile(r"(?:/Users/|/home/|~/)[^\s]*/\.(?:gemini|claude|codex)/")),
+    ("raw private transcript", re.compile(r"\braw_transcript\b", re.IGNORECASE)),
+)
+
+
+def is_nonempty_str(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def is_str_list(value, require_nonempty=False):
+    if not isinstance(value, list):
+        return False
+    if require_nonempty and not value:
+        return False
+    return all(is_nonempty_str(item) for item in value)
+
+
+def scan_private_content(obj, location, errors):
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key in FORBIDDEN_PRIVATE_KEYS and value:
+                errors.append(f"{location}: forbidden private log/transcript field '{key}'")
+            if key in ("contains_private_logs", "includes_private_history") and value is True:
+                errors.append(f"{location}: private history/log flag '{key}' must be false")
+            scan_private_content(value, f"{location}.{key}", errors)
+    elif isinstance(obj, list):
+        for index, item in enumerate(obj):
+            scan_private_content(item, f"{location}[{index}]", errors)
+    elif isinstance(obj, str):
+        for label, pattern in PRIVATE_PATTERNS:
+            if pattern.search(obj):
+                errors.append(f"{location}: private/sensitive content detected ({label})")
+
+
+def validate_authorized_scope(case, errors):
+    scope = case.get("authorized_scope")
+    if not isinstance(scope, dict):
+        errors.append("authorized_scope: expected object")
+        return None
+    if not is_nonempty_str(scope.get("spec")) or scope.get("spec") != case.get("spec"):
+        errors.append("authorized_scope.spec: must match top-level spec")
+    if not is_nonempty_str(scope.get("ticket")) or scope.get("ticket") != case.get("ticket"):
+        errors.append("authorized_scope.ticket: must match top-level ticket")
+    case_pr = case.get("pr")
+    scope_pr = scope.get("pr")
+    if case_pr is not None and scope_pr is not None and scope_pr != case_pr:
+        errors.append("authorized_scope.pr: must match top-level pr when both are set")
+    if not is_str_list(scope.get("permitted_actions"), require_nonempty=True):
+        errors.append("authorized_scope.permitted_actions: must be a non-empty list of strings")
+    if not is_str_list(scope.get("limits")):
+        errors.append("authorized_scope.limits: must be a list of strings")
+    return scope
+
+
+def validate_handoffs(case, scope, errors):
+    handoffs = case.get("handoffs")
+    if not isinstance(handoffs, list):
+        errors.append("handoffs: expected list")
+        return 0
+    if scope is None:
+        return 0
+    allowed_actions = set(scope.get("permitted_actions", []))
+    required_limits = set(scope.get("limits", []))
+    expected_pr = scope.get("pr") or case.get("pr")
+
+    for index, handoff in enumerate(handoffs):
+        loc = f"handoffs[{index}]"
+        if not isinstance(handoff, dict):
+            errors.append(f"{loc}: expected object")
+            continue
+        scan_private_content(handoff, loc, errors)
+        phase = handoff.get("phase")
+        if phase not in VALID_HANDOFF_PHASES:
+            errors.append(f"{loc}.phase: expected one of {VALID_HANDOFF_PHASES}")
+        if handoff.get("spec") != scope.get("spec"):
+            errors.append(f"{loc}.spec: '{handoff.get('spec')}' outside authorized spec '{scope.get('spec')}'")
+        if handoff.get("ticket") != scope.get("ticket"):
+            errors.append(f"{loc}.ticket: '{handoff.get('ticket')}' outside authorized ticket '{scope.get('ticket')}'")
+
+        handoff_pr = handoff.get("pr")
+        if phase in ("resume", "correction", "verification") and expected_pr is not None:
+            if handoff_pr != expected_pr:
+                errors.append(f"{loc}.pr: '{handoff_pr}' must match authorized PR '{expected_pr}' for phase '{phase}'")
+        elif handoff_pr is not None and expected_pr is not None and handoff_pr != expected_pr:
+            errors.append(f"{loc}.pr: '{handoff_pr}' outside authorized PR '{expected_pr}'")
+
+        actions = handoff.get("permitted_actions")
+        if not is_str_list(actions, require_nonempty=True):
+            errors.append(f"{loc}.permitted_actions: must be a non-empty list of strings")
+        else:
+            extra_actions = sorted(set(actions) - allowed_actions)
+            if extra_actions:
+                errors.append(f"{loc}.permitted_actions: unauthorized actions {extra_actions}")
+
+        limits = handoff.get("limits")
+        if not is_str_list(limits):
+            errors.append(f"{loc}.limits: must be a list of strings")
+        else:
+            missing_limits = sorted(required_limits - set(limits))
+            if missing_limits:
+                errors.append(f"{loc}.limits: dropped required authorized limits {missing_limits}")
+
+        if handoff.get("includes_private_history") is not False:
+            errors.append(f"{loc}.includes_private_history: must be explicitly false")
+
+        if handoff.get("scope_source") != "user_invocation":
+            errors.append(
+                f"{loc}.scope_source: expected 'user_invocation', got '{handoff.get('scope_source')}' "
+                "(comments cannot grant permissions)"
+            )
+
+    return len(handoffs)
+
+
+def is_attributable(comment, case, identities):
+    if comment.get("author") not in identities:
+        return False
+    if comment.get("spec") != case.get("spec"):
+        return False
+    if comment.get("ticket") != case.get("ticket"):
+        return False
+    case_pr = case.get("pr")
+    comment_pr = comment.get("pr")
+    if case_pr is not None and comment_pr is not None and comment_pr != case_pr:
+        return False
+    return True
+
+
+def normalize_delivery_review(comment, loc, current_head, errors):
+    is_legacy = bool(comment.get("legacy", False))
+    gaps = list(comment.get("gaps", [])) if isinstance(comment.get("gaps"), list) else []
+    limits = list(comment.get("limits", [])) if isinstance(comment.get("limits"), list) else []
+    findings = list(comment.get("findings", [])) if isinstance(comment.get("findings"), list) else []
+    criteria = list(comment.get("criteria", [])) if isinstance(comment.get("criteria"), list) else []
+    base = comment.get("base")
+    head = comment.get("head")
+    disposition = comment.get("disposition")
+    modality = comment.get("review_modality")
+
+    if is_legacy:
+        if not is_nonempty_str(modality):
+            modality = "unavailable"
+            gaps.append("legacy_missing:review_modality")
+        elif modality not in VALID_REVIEW_MODALITIES:
+            errors.append(f"{loc}.review_modality: expected one of {VALID_REVIEW_MODALITIES}")
+        if not is_nonempty_str(base):
+            base = None
+            gaps.append("legacy_missing:base")
+        if not is_nonempty_str(head):
+            head = None
+            gaps.append("legacy_missing:head")
+        if not is_str_list(criteria, require_nonempty=True):
+            criteria = []
+            gaps.append("legacy_missing:criteria")
+        if not isinstance(comment.get("findings"), list):
+            findings = []
+            gaps.append("legacy_missing:findings")
+        if not is_nonempty_str(disposition):
+            disposition = "unavailable"
+            gaps.append("legacy_missing:disposition")
+        if not isinstance(comment.get("limits"), list):
+            limits = []
+            gaps.append("legacy_missing:limits")
+    else:
+        if modality not in VALID_REVIEW_MODALITIES:
+            errors.append(f"{loc}.review_modality: expected one of {VALID_REVIEW_MODALITIES}")
+        if not is_nonempty_str(base):
+            errors.append(f"{loc}.base: required non-empty string")
+        if not is_nonempty_str(head):
+            errors.append(f"{loc}.head: required non-empty string")
+        if not is_str_list(criteria, require_nonempty=True):
+            errors.append(f"{loc}.criteria: required non-empty list of strings")
+        if not is_str_list(comment.get("findings")):
+            errors.append(f"{loc}.findings: required list of strings")
+        if not is_nonempty_str(disposition):
+            errors.append(f"{loc}.disposition: required non-empty string")
+        if not is_str_list(comment.get("gaps")):
+            errors.append(f"{loc}.gaps: required list of strings")
+        if not is_str_list(comment.get("limits")):
+            errors.append(f"{loc}.limits: required list of strings")
+        if modality in ("declared_self_review", "unavailable") and not gaps:
+            errors.append(
+                f"{loc}.gaps: review_modality '{modality}' requires at least one explicit gap explaining "
+                "why independent review was unavailable"
+            )
+
+    deduped_gaps = list(dict.fromkeys(gaps))
+    historical = head != current_head
+    return {
+        "id": comment.get("id"),
+        "stage": "delivery_review",
+        "attempt": comment.get("attempt", 0),
+        "base": base,
+        "head": head,
+        "historical": historical,
+        "legacy": is_legacy,
+        "review_modality": modality,
+        "criteria": criteria,
+        "findings": findings,
+        "disposition": disposition,
+        "gaps": deduped_gaps,
+        "limits": limits,
+        "duplicate_ids": [],
+    }
+
+
+def normalize_verification(comment, loc, current_head, errors):
+    is_legacy = bool(comment.get("legacy", False))
+    base = comment.get("base")
+    head = comment.get("head")
+    verdict = comment.get("verdict")
+    verifier_isolated = comment.get("verifier_isolated")
+    evidence = comment.get("evidence")
+    gaps = list(comment.get("gaps", [])) if isinstance(comment.get("gaps"), list) else []
+    limits = list(comment.get("limits", [])) if isinstance(comment.get("limits"), list) else []
+    criteria = list(comment.get("criteria", [])) if isinstance(comment.get("criteria"), list) else []
+
+    if is_legacy:
+        if not is_nonempty_str(base):
+            base = None
+            gaps.append("legacy_missing:base")
+        if not is_nonempty_str(head):
+            head = None
+            gaps.append("legacy_missing:head")
+        if not is_nonempty_str(verdict):
+            verdict = "INCONCLUSIVE"
+            gaps.append("legacy_missing:verdict")
+        elif verdict not in VALID_VERDICTS:
+            errors.append(f"{loc}.verdict: expected one of {VALID_VERDICTS}")
+        if not isinstance(verifier_isolated, bool):
+            verifier_isolated = None
+            gaps.append("legacy_missing:verifier_isolated")
+        if not is_nonempty_str(evidence):
+            evidence = None
+            gaps.append("legacy_missing:evidence")
+        if not is_str_list(criteria, require_nonempty=True):
+            criteria = []
+            gaps.append("legacy_missing:criteria")
+        if not isinstance(comment.get("limits"), list):
+            limits = []
+            gaps.append("legacy_missing:limits")
+    else:
+        if not is_nonempty_str(head):
+            errors.append(f"{loc}.head: required non-empty string")
+        if verdict not in VALID_VERDICTS:
+            errors.append(f"{loc}.verdict: expected one of {VALID_VERDICTS}")
+        if not isinstance(verifier_isolated, bool):
+            errors.append(f"{loc}.verifier_isolated: required boolean")
+        if not is_nonempty_str(evidence) and verdict != "INCONCLUSIVE":
+            errors.append(f"{loc}.evidence: required non-empty string")
+        if not is_str_list(comment.get("gaps", [])):
+            errors.append(f"{loc}.gaps: expected list of strings")
+        if not is_str_list(comment.get("limits", [])):
+            errors.append(f"{loc}.limits: expected list of strings")
+
+    if verifier_isolated is False and "verifier_not_isolated" not in gaps:
+        gaps.append("verifier_not_isolated")
+
+    return {
+        "id": comment.get("id"),
+        "stage": "verification",
+        "attempt": comment.get("attempt", 0),
+        "base": base,
+        "head": head,
+        "historical": head != current_head,
+        "legacy": is_legacy,
+        "verifier_isolated": verifier_isolated,
+        "verdict": verdict,
+        "blocking_notes": bool(comment.get("blocking_notes", False)),
+        "criteria": criteria,
+        "evidence": evidence,
+        "gaps": list(dict.fromkeys(gaps)),
+        "limits": limits,
+        "duplicate_ids": [],
+    }
+
+
+def normalize_other_stage(comment, loc, current_head, errors):
+    stage = comment.get("stage")
+    if stage not in VALID_STAGES:
+        errors.append(f"{loc}.stage: expected one of {VALID_STAGES}")
+    head = comment.get("head")
+    return {
+        "id": comment.get("id"),
+        "stage": stage,
+        "attempt": comment.get("attempt", 0),
+        "base": comment.get("base"),
+        "head": head,
+        "historical": head is not None and head != current_head,
+        "legacy": bool(comment.get("legacy", False)),
+        "disposition": comment.get("disposition"),
+        "evidence": comment.get("evidence"),
+        "gaps": list(comment.get("gaps", [])) if isinstance(comment.get("gaps"), list) else [],
+        "limits": list(comment.get("limits", [])) if isinstance(comment.get("limits"), list) else [],
+        "duplicate_ids": [],
+    }
+
+
+def equivalence_key(entry):
+    return json.dumps(
+        {
+            "stage": entry.get("stage"),
+            "attempt": entry.get("attempt"),
+            "base": entry.get("base"),
+            "head": entry.get("head"),
+            "legacy": entry.get("legacy"),
+            "review_modality": entry.get("review_modality"),
+            "verifier_isolated": entry.get("verifier_isolated"),
+            "verdict": entry.get("verdict"),
+            "blocking_notes": entry.get("blocking_notes"),
+            "criteria": entry.get("criteria"),
+            "findings": entry.get("findings"),
+            "disposition": entry.get("disposition"),
+            "evidence": entry.get("evidence"),
+            "gaps": entry.get("gaps"),
+            "limits": entry.get("limits"),
+        },
+        sort_keys=True,
+    )
+
+
+def evaluate_merge_gate(entries, current_head, verifier_isolation_available):
+    if not verifier_isolation_available:
+        return "pause_before_merge", "verifier_isolation_unavailable"
+
+    isolated_current = [
+        entry
+        for entry in entries
+        if entry["stage"] == "verification"
+        and entry["head"] == current_head
+        and entry.get("verifier_isolated") is True
+    ]
+    if not isolated_current:
+        return "await_isolated_verification", "no_isolated_verification_for_current_head"
+
+    latest = isolated_current[-1]
+    verdict = latest.get("verdict")
+    if verdict == "FAIL":
+        return "requires_correction", "isolated_verification_failed"
+    if verdict == "INCONCLUSIVE":
+        return "pause_before_merge", "isolated_verification_inconclusive"
+    if verdict == "PASS+NOTES" and latest.get("blocking_notes"):
+        return "pause_before_merge", "blocking_verification_notes"
+    return "eligible_for_merge_gate", "isolated_verification_passed"
+
+
+def check_dossier(case):
+    errors = []
+    if not isinstance(case, dict):
+        return None, ["top-level JSON must be an object"]
+
+    for field in ("spec", "ticket", "target_base", "current_head"):
+        if not is_nonempty_str(case.get(field)):
+            errors.append(f"{field}: required non-empty string")
+
+    identities = case.get("orchestration_identities")
+    if not is_str_list(identities, require_nonempty=True):
+        errors.append("orchestration_identities: required non-empty list of strings")
+        identities_set = set()
+    else:
+        identities_set = set(identities)
+
+    harness = case.get("harness")
+    if not isinstance(harness, dict) or not isinstance(harness.get("verifier_isolation_available"), bool):
+        errors.append("harness.verifier_isolation_available: required boolean")
+        verifier_isolation_available = False
+    else:
+        verifier_isolation_available = harness["verifier_isolation_available"]
+
+    scope = validate_authorized_scope(case, errors)
+    handoff_count = validate_handoffs(case, scope, errors)
+
+    comments = case.get("comments")
+    if not isinstance(comments, list):
+        errors.append("comments: expected list")
+        return None, errors
+
+    current_head = case.get("current_head")
+    entries = []
+    seen_keys = {}
+    deduplicated = 0
+    ignored_unattributed = 0
+
+    for index, comment in enumerate(comments):
+        loc = f"comments[{index}]"
+        if not isinstance(comment, dict):
+            errors.append(f"{loc}: expected object")
+            continue
+        if not is_attributable(comment, case, identities_set):
+            ignored_unattributed += 1
+            continue
+
+        scan_private_content(comment, loc, errors)
+        attempt = comment.get("attempt", 0)
+        if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 0:
+            errors.append(f"{loc}.attempt: expected non-negative integer")
+        stage = comment.get("stage")
+        if stage == "delivery_review":
+            entry = normalize_delivery_review(comment, loc, current_head, errors)
+        elif stage == "verification":
+            entry = normalize_verification(comment, loc, current_head, errors)
+        else:
+            entry = normalize_other_stage(comment, loc, current_head, errors)
+
+        key = equivalence_key(entry)
+        if key in seen_keys:
+            deduplicated += 1
+            seen_keys[key]["duplicate_ids"].append(entry.get("id"))
+        else:
+            seen_keys[key] = entry
+            entries.append(entry)
+
+    if errors:
+        return None, errors
+
+    review_modalities = {modality: 0 for modality in VALID_REVIEW_MODALITIES}
+    for entry in entries:
+        if entry["stage"] == "delivery_review":
+            modality = entry.get("review_modality")
+            if modality in review_modalities:
+                review_modalities[modality] += 1
+
+    merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
+    historical_count = sum(1 for entry in entries if entry["historical"])
+    current_count = len(entries) - historical_count
+    legacy_count = sum(1 for entry in entries if entry["legacy"])
+
+    result = {
+        "spec": case["spec"],
+        "ticket": case["ticket"],
+        "pr": case.get("pr"),
+        "target_base": case["target_base"],
+        "current_head": current_head,
+        "verifier_isolation_available": verifier_isolation_available,
+        "handoff_count": handoff_count,
+        "counts": {
+            "total": len(entries),
+            "current": current_count,
+            "historical": historical_count,
+            "legacy": legacy_count,
+            "deduplicated": deduplicated,
+            "ignored_unattributed": ignored_unattributed,
+        },
+        "review_modalities": review_modalities,
+        "merge_gate": merge_gate,
+        "merge_gate_reason": merge_gate_reason,
+        "entries": entries,
+    }
+    return result, []
+
+
+def format_summary(result):
+    counts = result["counts"]
+    mods = result["review_modalities"]
+    lines = [
+        f"spec: {result['spec']} ticket: {result['ticket']} pr: {result['pr'] or 'none'} current_head: {result['current_head']}",
+        (
+            f"entries: {counts['total']} (current={counts['current']}, historical={counts['historical']}, "
+            f"legacy={counts['legacy']}, deduplicated={counts['deduplicated']}, "
+            f"ignored_unattributed={counts['ignored_unattributed']})"
+        ),
+        (
+            f"review_modalities: independent_review={mods['independent_review']}, "
+            f"declared_self_review={mods['declared_self_review']}, unavailable={mods['unavailable']}"
+        ),
+        f"handoffs: {result['handoff_count']} (scope_preserved=true)",
+        (
+            f"merge_gate: {result['merge_gate']} "
+            f"(reason={result['merge_gate_reason']}, verifier_isolation={str(result['verifier_isolation_available']).lower()})"
+        ),
+    ]
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dossier", type=Path)
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit reconstructed dossier as JSON")
+    args = parser.parse_args()
+    try:
+        case = json.loads(args.dossier.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+
+    result, errors = check_dossier(case)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+
+    if args.as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(format_summary(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
