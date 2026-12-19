@@ -33,15 +33,19 @@ If you authored the implementation, hand the parent spec and target revision to 
 
 ## Reproducible offline check
 
-For the offline integrated A/B reports scenario (with green isolated component tests, fixed-A/fixed-B wiring failures, omitted criteria detection, revision mismatch, and visual coverage checks), run:
+For the offline integrated A/B reports scenario (with green isolated component tests, fixed-A/fixed-B wiring failures, omitted criteria detection, revision mismatch, and visual coverage checks), run the [bundled verifier](scripts/verify_spec_journeys.py):
 
 ```sh
-python3 .agents/skills/verify-spec/scripts/verify_spec_journeys.py \
+python3 <skill-directory>/scripts/verify_spec_journeys.py \
   --spec-map tests/fixtures/prepare-issue/spec-complete.json \
+  --fixture tests/fixtures/verify-spec/ab_integrated_fixture.py \
+  --reference-dir tests/fixtures/verify-pr/references \
   --revision-kind final_base \
   --evaluated-revision <sha> \
   --variant correct
 ```
+
+When running from a clean installation outside the `dotfiles` checkout, pass explicit `--spec-map`, `--fixture`, and `--reference-dir` paths so the verifier never falls back to the source checkout. Frame inventory validation also works standalone when `verify-spec` is installed without `deliver-spec`.
 
 ## Verdicts
 

@@ -12,4 +12,4 @@ find . \
 # These zsh modules are intentionally kept bash-parseable for local validation.
 bash -n config/zsh/env.zsh config/zsh/runtime.zsh config/zsh/functions/pipeline.zsh
 
-python3 -m compileall -q mongodb tests
+python3 -m compileall -q mongodb tests setup .agents/skills

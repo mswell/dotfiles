@@ -1,0 +1,866 @@
+#!/usr/bin/env python3
+"""Reproducible end-to-end test suite for clean-installed team skills on the A/B reports scenario.
+
+Exercises all 6 team skills and their helper scripts from a clean copied installation
+directory (never falling back to the dotfiles checkout) against a simulated in-memory
+GitHub state machine without publishing real PRs or making network calls.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALLER = ROOT / "setup/install_team_skills.py"
+
+VERIFICATION_BOUNDARIES = {
+    "automated": [
+        "clean_copy_install_and_conflict_protection",
+        "no_source_checkout_fallback_for_installed_helpers",
+        "prepare_issue_journey_map_validation",
+        "deliver_issue_repro_brief_validation",
+        "team_code_review_findings_and_boundaries_validation",
+        "verify_pr_ab_reports_byte_and_sha256_comparison",
+        "verify_spec_integrated_ab_journey_candidate_and_final_base",
+        "verify_spec_missing_reference_inconclusive_with_unlock",
+        "deliver_spec_frame_inventory_validation",
+        "deliver_spec_dossier_history_and_privacy_validation",
+        "deliver_spec_learning_routing_read_only_guards",
+        "deliver_spec_metrics_and_post_acceptance_summary",
+    ],
+    "simulated": [
+        "github_spec_ticket_and_pr_lifecycle",
+        "github_resume_with_open_pr_and_head_change",
+        "github_ci_status_and_auto_merge_progression",
+        "github_pause_comments_without_publishing_real_prs",
+    ],
+    "real_harness_dependent": [
+        "subagent_session_isolation_enforcement_by_host_harness",
+        "live_github_api_branch_protection_and_ci_execution",
+        "interactive_npx_skills_remote_catalog_fetch",
+        "live_browser_visual_inspection_beyond_check_frames",
+    ],
+}
+
+
+class SimulatedGitHub:
+    """In-memory GitHub state machine for deliver-spec E2E testing (zero real PRs)."""
+
+    def __init__(self, spec_id: str = "#880", target_base: str = "master", base_head: str = "base0"):
+        self.spec_id = spec_id
+        self.target_base = target_base
+        self.orchestrator_identity = "deliver-spec-bot"
+        self.base_head = base_head
+        self.base_synced = True
+        self.pending_cleanup: list[str] = []
+        self.published_real_prs = 0
+        self.journeys = [
+            {
+                "id": "J-AB-REPORT",
+                "criteria": [
+                    "select-version-a",
+                    "reopen-preserves-selection",
+                    "download-identity-a",
+                    "switch-version-b",
+                ],
+                "completing_ticket": "#202",
+                "candidate_exercisable": True,
+            }
+        ]
+        self.parent_comments: list[dict] = []
+        self.tickets: dict[str, dict] = {
+            "#201": {
+                "id": "#201",
+                "title": "Persist selected report version A/B across reopen",
+                "state": "open",
+                "dependencies": [],
+                "linked_prs": [],
+                "comments": [],
+            },
+            "#202": {
+                "id": "#202",
+                "title": "Wire report download control to persisted A/B selection",
+                "state": "open",
+                "dependencies": ["#201"],
+                "linked_prs": [],
+                "comments": [],
+            },
+        }
+        self._comment_seq = 0
+
+    def _next_comment_id(self, prefix: str) -> str:
+        self._comment_seq += 1
+        return f"{prefix}-{self._comment_seq}"
+
+    def open_pr(self, ticket_id: str, pr_id: str, head: str, ci_status: str = "green"):
+        pr = {
+            "id": pr_id,
+            "state": "open",
+            "base": self.target_base,
+            "head": head,
+            "merged": False,
+            "link_verified": True,
+            "merge_request": {"pending": False},
+            "ci": {"head": head, "status": ci_status, "checks": ["tests"]},
+        }
+        self.tickets[ticket_id]["linked_prs"].append(pr)
+
+    def push_new_head(self, ticket_id: str, pr_id: str, new_head: str, ci_status: str = "green"):
+        for pr in self.tickets[ticket_id]["linked_prs"]:
+            if pr["id"] == pr_id:
+                pr["head"] = new_head
+                pr["ci"] = {"head": new_head, "status": ci_status, "checks": ["tests"]}
+                return
+        raise KeyError(f"PR {pr_id} not found on {ticket_id}")
+
+    def add_pr_verification(self, ticket_id: str, pr_id: str, head: str, verdict: str, evidence: str):
+        self.tickets[ticket_id]["comments"].append(
+            {
+                "id": self._next_comment_id("c-vpr"),
+                "author": self.orchestrator_identity,
+                "spec": self.spec_id,
+                "ticket": ticket_id,
+                "pr": pr_id,
+                "kind": "verification",
+                "head": head,
+                "verdict": verdict,
+                "blocking_notes": False,
+                "verifier_isolated": True,
+                "evidence": evidence,
+            }
+        )
+
+    def add_candidate_spec_verification(
+        self,
+        ticket_id: str,
+        pr_id: str,
+        head: str,
+        verdict: str,
+        evidence: str,
+        *,
+        attributable_to_pr: bool = True,
+        criteria_verified: list[str] | None = None,
+    ):
+        self.tickets[ticket_id]["comments"].append(
+            {
+                "id": self._next_comment_id("c-vspec-cand"),
+                "author": self.orchestrator_identity,
+                "spec": self.spec_id,
+                "ticket": ticket_id,
+                "pr": pr_id,
+                "kind": "spec_verification",
+                "revision_kind": "candidate",
+                "head": head,
+                "base_head": self.base_head,
+                "evaluated_revision": head,
+                "journeys": ["J-AB-REPORT"],
+                "criteria_verified": criteria_verified or self.journeys[0]["criteria"],
+                "omitted_criteria": [],
+                "verdict": verdict,
+                "blocking_notes": False,
+                "verifier_isolated": True,
+                "attributable_to_pr": attributable_to_pr,
+                "evidence": evidence,
+            }
+        )
+
+    def record_correction(self, ticket_id: str, pr_id: str, attempt: int, input_head: str, resulting_head: str):
+        self.tickets[ticket_id]["comments"].append(
+            {
+                "id": self._next_comment_id("c-res"),
+                "author": self.orchestrator_identity,
+                "spec": self.spec_id,
+                "ticket": ticket_id,
+                "pr": pr_id,
+                "kind": "correction_reservation",
+                "attempt": attempt,
+                "input_head": input_head,
+            }
+        )
+        self.push_new_head(ticket_id, pr_id, resulting_head, ci_status="green")
+        self.tickets[ticket_id]["comments"].append(
+            {
+                "id": self._next_comment_id("c-out"),
+                "author": self.orchestrator_identity,
+                "spec": self.spec_id,
+                "ticket": ticket_id,
+                "pr": pr_id,
+                "kind": "correction_outcome",
+                "attempt": attempt,
+                "disposition": "success",
+                "resulting_head": resulting_head,
+            }
+        )
+
+    def merge_pr(self, ticket_id: str, pr_id: str, new_base_head: str):
+        ticket = self.tickets[ticket_id]
+        for pr in ticket["linked_prs"]:
+            if pr["id"] == pr_id:
+                pr["state"] = "closed"
+                pr["merged"] = True
+                pr["merged_head"] = pr["head"]
+                ticket["state"] = "closed"
+                ticket["state_reason"] = "completed"
+                self.base_head = new_base_head
+                self.base_synced = True
+                return
+        raise KeyError(f"PR {pr_id} not found on {ticket_id}")
+
+    def add_final_base_spec_verification(
+        self,
+        evaluated_revision: str,
+        verdict: str,
+        evidence: str,
+        *,
+        reproduction: str = "",
+        next_action: str = "",
+    ):
+        comment = {
+            "id": self._next_comment_id("c-vspec-final"),
+            "author": self.orchestrator_identity,
+            "spec": self.spec_id,
+            "kind": "spec_verification",
+            "revision_kind": "final_base",
+            "evaluated_revision": evaluated_revision,
+            "journeys": ["J-AB-REPORT"],
+            "criteria_verified": self.journeys[0]["criteria"],
+            "omitted_criteria": [],
+            "verdict": verdict,
+            "blocking_notes": False,
+            "verifier_isolated": True,
+            "evidence": evidence,
+        }
+        if reproduction:
+            comment["reproduction"] = reproduction
+        if next_action:
+            comment["next_action"] = next_action
+        self.parent_comments.append(comment)
+
+    def snapshot(self) -> dict:
+        return {
+            "spec": self.spec_id,
+            "target_base": self.target_base,
+            "orchestrator_identity": self.orchestrator_identity,
+            "harness": {
+                "verifier_isolation_available": True,
+                "deferred_merge_bound_to_head": True,
+            },
+            "local_state": {
+                "base_synced_to_remote": self.base_synced,
+                "base_head": self.base_head,
+                "pending_cleanup": list(self.pending_cleanup),
+            },
+            "invocation": {
+                "partial_reflection_requested": False,
+            },
+            "transversal_acceptance": {
+                "journeys": self.journeys,
+                "parent_comments": list(self.parent_comments),
+            },
+            "tickets": [self.tickets["#201"], self.tickets["#202"]],
+        }
+
+
+class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory(prefix="team-skills-e2e-")
+        self.addCleanup(workspace.cleanup)
+        self.consumer = Path(workspace.name).resolve()
+
+        # Clean copy installation of all 6 team skills into an isolated consumer directory.
+        install = subprocess.run(
+            [sys.executable, str(INSTALLER), "--copy"],
+            cwd=self.consumer,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(install.returncode, 0, install.stderr)
+        self.skills_root = self.consumer / ".agents/skills"
+
+        # Stage consumer-local fixtures (self-contained, no checkout fallback).
+        self.fixtures = self.consumer / "fixtures"
+        self.fixtures.mkdir()
+        shutil.copytree(ROOT / "tests/fixtures/verify-pr/references", self.fixtures / "references")
+        shutil.copy2(ROOT / "tests/fixtures/verify-pr/ab_reports_fixture.py", self.fixtures / "ab_reports_fixture.py")
+        shutil.copy2(ROOT / "tests/fixtures/verify-spec/ab_integrated_fixture.py", self.fixtures / "ab_integrated_fixture.py")
+        shutil.copy2(ROOT / "tests/fixtures/prepare-issue/spec-complete.json", self.fixtures / "spec-complete.json")
+        shutil.copy2(ROOT / "tests/fixtures/deliver-issue/bug-ab-selection-vs-download.json", self.fixtures / "repro-brief.json")
+        shutil.copy2(ROOT / "tests/fixtures/team-code-review/async-protected-variant.json", self.fixtures / "review.json")
+        shutil.copytree(ROOT / "tests/fixtures/verify-spec/visual", self.fixtures / "visual")
+
+    def run_installed(self, skill: str, rel_script: str, *args: str) -> subprocess.CompletedProcess:
+        script = self.skills_root / skill / rel_script
+        self.assertTrue(script.is_file(), f"Missing installed script: {script}")
+        self.assertFalse((self.skills_root / skill).is_symlink())
+        return subprocess.run(
+            [sys.executable, str(script), *args],
+            cwd=self.consumer,
+            capture_output=True,
+            text=True,
+        )
+
+    def write_json(self, filename: str, payload: dict) -> Path:
+        path = self.consumer / filename
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def plan_next(self, gh: SimulatedGitHub, filename: str) -> dict:
+        snap_path = self.write_json(filename, gh.snapshot())
+        proc = self.run_installed("deliver-spec", "scripts/plan_next_action.py", str(snap_path), "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_full_ab_reports_lifecycle_with_resume_head_change_integration_failure_and_corrected_acceptance(self):
+        # 1. prepare-issue: validate parent spec journey map.
+        map_check = self.run_installed("prepare-issue", "scripts/check_journey_map.py", str(self.fixtures / "spec-complete.json"))
+        self.assertEqual(map_check.returncode, 0, map_check.stdout + map_check.stderr)
+
+        # 2. deliver-issue: validate A/B bug reproduction & hypothesis brief.
+        brief_check = self.run_installed("deliver-issue", "scripts/check_repro_brief.py", str(self.fixtures / "repro-brief.json"))
+        self.assertEqual(brief_check.returncode, 0, brief_check.stdout + brief_check.stderr)
+
+        # 3. team-code-review: validate async findings and review boundaries.
+        review_check = self.run_installed("team-code-review", "scripts/check_review_findings.py", str(self.fixtures / "review.json"))
+        self.assertEqual(review_check.returncode, 0, review_check.stdout + review_check.stderr)
+
+        # 3b. deliver-spec: validate visual frame inventory check from clean install.
+        frames_check = self.run_installed(
+            "deliver-spec",
+            "scripts/check_frames.py",
+            str(self.fixtures / "visual/frames.json"),
+            str(self.fixtures / "visual/evidence.json"),
+        )
+        self.assertEqual(frames_check.returncode, 0, frames_check.stdout + frames_check.stderr)
+
+        # 4. Simulated GitHub orchestration (zero real PRs published).
+        gh = SimulatedGitHub()
+
+        # 4a. Start queue -> picks #201.
+        step1 = self.plan_next(gh, "snap-1-start.json")
+        self.assertEqual(step1["action"], "deliver_ticket")
+        self.assertEqual(step1["ticket"], "#201")
+
+        # Author opens simulated PR #301 for #201; verify-pr runs and passes.
+        gh.open_pr("#201", "#301", "sha_201_v1")
+        vpr_201 = self.run_installed(
+            "verify-pr",
+            "scripts/verify_ab_reports.py",
+            "--fixture",
+            str(self.fixtures / "ab_reports_fixture.py"),
+            "--reference-dir",
+            str(self.fixtures / "references"),
+            "--before-variant",
+            "swapped",
+            "--after-variant",
+            "correct",
+            "--pr-head",
+            "sha_201_v1",
+            "--current-pr-head",
+            "sha_201_v1",
+            "--json",
+        )
+        self.assertEqual(vpr_201.returncode, 0, vpr_201.stdout + vpr_201.stderr)
+        self.assertEqual(json.loads(vpr_201.stdout)["verdict"], "PASS")
+        gh.add_pr_verification("#201", "#301", "sha_201_v1", "PASS", "verify_ab_reports.py passed on sha_201_v1")
+
+        step2 = self.plan_next(gh, "snap-2-merge-201.json")
+        self.assertEqual(step2["action"], "merge_pr")
+        self.assertEqual(step2["ticket"], "#201")
+        self.assertEqual(step2["pr"], "#301")
+        gh.merge_pr("#201", "#301", "base_after_201")
+
+        # 4b. Resume on #202 with open PR #302 where head moved from sha_202_v0 -> sha_202_v1.
+        gh.open_pr("#202", "#302", "sha_202_v0")
+        gh.add_pr_verification("#202", "#302", "sha_202_v0", "PASS", "Earlier verdict on sha_202_v0")
+        gh.push_new_head("#202", "#302", "sha_202_v1", ci_status="green")
+
+        step3 = self.plan_next(gh, "snap-3-resume-head-change.json")
+        self.assertEqual(step3["action"], "verify_pr")
+        self.assertEqual(step3["ticket"], "#202")
+        self.assertEqual(step3["head"], "sha_202_v1")
+
+        # Fresh verify-pr on sha_202_v1 passes, then planner requires candidate verify-spec.
+        gh.add_pr_verification("#202", "#302", "sha_202_v1", "PASS", "Per-PR verification passed on sha_202_v1")
+        step4 = self.plan_next(gh, "snap-4-candidate-spec.json")
+        self.assertEqual(step4["action"], "verify_spec_candidate")
+        self.assertEqual(step4["ticket"], "#202")
+        self.assertEqual(step4["head"], "sha_202_v1")
+
+        # 4c. Integration failure on candidate sha_202_v1 (fixed_b despite green isolated component tests).
+        vspec_fail = self.run_installed(
+            "verify-spec",
+            "scripts/verify_spec_journeys.py",
+            "--spec-map",
+            str(self.fixtures / "spec-complete.json"),
+            "--fixture",
+            str(self.fixtures / "ab_integrated_fixture.py"),
+            "--reference-dir",
+            str(self.fixtures / "references"),
+            "--revision-kind",
+            "candidate",
+            "--evaluated-revision",
+            "sha_202_v1",
+            "--variant",
+            "fixed-b",
+            "--json",
+        )
+        self.assertEqual(vspec_fail.returncode, 1, vspec_fail.stdout + vspec_fail.stderr)
+        vspec_fail_data = json.loads(vspec_fail.stdout)
+        self.assertEqual(vspec_fail_data["verdict"], "FAIL")
+        self.assertTrue(vspec_fail_data["isolated_component_checks"]["all_ok"])
+
+        gh.add_candidate_spec_verification(
+            "#202",
+            "#302",
+            "sha_202_v1",
+            "FAIL",
+            "verify_spec_journeys.py detected fixed_b download despite green isolated component tests",
+            attributable_to_pr=True,
+        )
+
+        step5 = self.plan_next(gh, "snap-5-correct-after-integration-fail.json")
+        self.assertEqual(step5["action"], "correct_pr")
+        self.assertEqual(step5["ticket"], "#202")
+        self.assertEqual(step5["next_attempt"], 1)
+
+        # 4d. Author corrects PR #302 -> sha_202_v2, re-verifies PR & candidate spec -> auto-merge -> final_base PASS.
+        gh.record_correction("#202", "#302", attempt=1, input_head="sha_202_v1", resulting_head="sha_202_v2")
+        gh.add_pr_verification("#202", "#302", "sha_202_v2", "PASS", "verify_ab_reports.py passed on sha_202_v2")
+
+        vspec_cand_pass = self.run_installed(
+            "verify-spec",
+            "scripts/verify_spec_journeys.py",
+            "--spec-map",
+            str(self.fixtures / "spec-complete.json"),
+            "--fixture",
+            str(self.fixtures / "ab_integrated_fixture.py"),
+            "--reference-dir",
+            str(self.fixtures / "references"),
+            "--revision-kind",
+            "candidate",
+            "--evaluated-revision",
+            "sha_202_v2",
+            "--variant",
+            "correct",
+            "--json",
+        )
+        self.assertEqual(vspec_cand_pass.returncode, 0, vspec_cand_pass.stdout + vspec_cand_pass.stderr)
+        self.assertEqual(json.loads(vspec_cand_pass.stdout)["verdict"], "PASS")
+        gh.add_candidate_spec_verification(
+            "#202",
+            "#302",
+            "sha_202_v2",
+            "PASS",
+            "verify_spec_journeys.py passed on candidate sha_202_v2",
+        )
+
+        step6 = self.plan_next(gh, "snap-6-merge-202.json")
+        self.assertEqual(step6["action"], "merge_pr")
+        self.assertEqual(step6["ticket"], "#202")
+        self.assertEqual(step6["head"], "sha_202_v2")
+        gh.merge_pr("#202", "#302", "final_base_sha")
+
+        step7 = self.plan_next(gh, "snap-7-final-base-verify.json")
+        self.assertEqual(step7["action"], "verify_spec_final_base")
+        self.assertEqual(step7["head"], "final_base_sha")
+
+        vspec_final_pass = self.run_installed(
+            "verify-spec",
+            "scripts/verify_spec_journeys.py",
+            "--spec-map",
+            str(self.fixtures / "spec-complete.json"),
+            "--fixture",
+            str(self.fixtures / "ab_integrated_fixture.py"),
+            "--reference-dir",
+            str(self.fixtures / "references"),
+            "--revision-kind",
+            "final_base",
+            "--evaluated-revision",
+            "final_base_sha",
+            "--variant",
+            "correct",
+            "--json",
+        )
+        self.assertEqual(vspec_final_pass.returncode, 0, vspec_final_pass.stdout + vspec_final_pass.stderr)
+        vspec_final_data = json.loads(vspec_final_pass.stdout)
+        self.assertEqual(vspec_final_data["verdict"], "PASS")
+        self.assertEqual(vspec_final_data["layers"]["integration"]["status"], "integrated")
+        self.assertFalse(vspec_final_data["layers"]["post_acceptance_observation"]["production_validated"])
+
+        gh.add_final_base_spec_verification(
+            "final_base_sha",
+            "PASS",
+            "All parent spec criteria passed on final_base_sha",
+        )
+        step8 = self.plan_next(gh, "snap-8-complete-spec.json")
+        self.assertEqual(step8["action"], "complete_spec")
+        self.assertEqual(gh.published_real_prs, 0)
+
+        # 5. Dossier validation preserving head-change history and clean boundaries.
+        dossier_path = self.write_json(
+            "e2e-dossier.json",
+            {
+                "spec": "#880",
+                "ticket": "#202",
+                "pr": "#302",
+                "target_base": "master",
+                "current_head": "sha_202_v2",
+                "orchestration_identities": ["deliver-spec-bot"],
+                "authorized_scope": {
+                    "spec": "#880",
+                    "ticket": "#202",
+                    "pr": "#302",
+                    "permitted_actions": [
+                        "read_ticket_pr",
+                        "run_local_checks",
+                        "update_ticket_pr",
+                        "verify_ticket_pr",
+                    ],
+                    "limits": ["simulated_github_only", "no_real_pr_publication"],
+                },
+                "harness": {
+                    "independent_reviewer_available": True,
+                    "verifier_isolation_available": True,
+                },
+                "handoffs": [
+                    {
+                        "phase": "resume",
+                        "role": "verifier",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "pr": "#302",
+                        "permitted_actions": ["read_ticket_pr", "run_local_checks", "verify_ticket_pr"],
+                        "limits": ["simulated_github_only", "no_real_pr_publication"],
+                        "includes_private_history": False,
+                        "scope_source": "user_invocation",
+                    }
+                ],
+                "comments": [
+                    {
+                        "id": "d-rev-v1",
+                        "author": "deliver-spec-bot",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "pr": "#302",
+                        "stage": "delivery_review",
+                        "attempt": 0,
+                        "base": "base_after_201",
+                        "head": "sha_202_v1",
+                        "review_modality": "independent_review",
+                        "criteria": ["download-identity-a", "switch-version-b"],
+                        "findings": ["Isolated tests passed; candidate integration pending"],
+                        "disposition": "approved_for_verification",
+                        "gaps": [],
+                        "limits": ["simulated_github_only"],
+                    },
+                    {
+                        "id": "d-ver-v1",
+                        "author": "deliver-spec-bot",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "pr": "#302",
+                        "stage": "verification",
+                        "attempt": 0,
+                        "base": "base_after_201",
+                        "head": "sha_202_v1",
+                        "verifier_isolated": True,
+                        "verdict": "FAIL",
+                        "criteria": ["download-identity-a"],
+                        "evidence": "verify_spec_journeys.py detected fixed_b download on sha_202_v1",
+                        "gaps": [],
+                        "limits": ["simulated_github_only"],
+                    },
+                    {
+                        "id": "d-rev-v2",
+                        "author": "deliver-spec-bot",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "pr": "#302",
+                        "stage": "delivery_review",
+                        "attempt": 1,
+                        "base": "base_after_201",
+                        "head": "sha_202_v2",
+                        "review_modality": "independent_review",
+                        "criteria": ["download-identity-a", "switch-version-b"],
+                        "findings": ["Download handler wired to persisted selection"],
+                        "disposition": "approved_for_verification",
+                        "gaps": [],
+                        "limits": ["simulated_github_only"],
+                    },
+                    {
+                        "id": "d-ver-v2",
+                        "author": "deliver-spec-bot",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "pr": "#302",
+                        "stage": "verification",
+                        "attempt": 1,
+                        "base": "base_after_201",
+                        "head": "sha_202_v2",
+                        "verifier_isolated": True,
+                        "verdict": "PASS",
+                        "criteria": ["download-identity-a", "switch-version-b"],
+                        "evidence": "verify_spec_journeys.py passed on sha_202_v2 and final_base_sha",
+                        "gaps": [],
+                        "limits": ["simulated_github_only"],
+                    },
+                ],
+            },
+        )
+        dossier_check = self.run_installed("deliver-spec", "scripts/check_dossier.py", str(dossier_path))
+        self.assertEqual(dossier_check.returncode, 0, dossier_check.stdout + dossier_check.stderr)
+
+        # 6. Learning routing (read-only, routes A/B wiring defect to executable guard).
+        learning_path = self.write_json(
+            "e2e-learning.json",
+            {
+                "spec": "#880",
+                "run_state": "completed",
+                "orchestration_identities": ["deliver-spec-bot"],
+                "invocation": {
+                    "partial_reflection_requested": False,
+                    "apply_proposals_authorized": False,
+                },
+                "environment": {"installed_plugins": []},
+                "entries": [
+                    {
+                        "id": "e-ab-cand-1",
+                        "author": "deliver-spec-bot",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "pr": "#302",
+                        "base": "base_after_201",
+                        "revision": "sha_202_v1",
+                        "stage": "spec_verification",
+                        "verdict": "FAIL",
+                        "failure_class": "ab_report_download_ignores_persisted_selection",
+                        "impact": "high",
+                        "scope": "local_project",
+                        "target_artifact": "fixtures/ab_integrated_fixture.py",
+                        "preventable_by": ["test", "verifier"],
+                        "evidence": "verify_spec_journeys.py caught fixed_b download on sha_202_v1 despite green unit checks",
+                        "failing_example": "Select A while B is latest, reopen, download -> returns B bytes",
+                        "valid_control": "Select A while B is latest, reopen, download -> returns A bytes; switch to B -> B bytes",
+                        "proof_of_guard": "Run verify_spec_journeys.py against fixed_b (FAIL) and correct (PASS)",
+                    }
+                ],
+            },
+        )
+        learning_proc = self.run_installed("deliver-spec", "scripts/route_learnings.py", str(learning_path), "--json")
+        self.assertEqual(learning_proc.returncode, 0, learning_proc.stdout + learning_proc.stderr)
+        learning_data = json.loads(learning_proc.stdout)
+        self.assertTrue(learning_data["proposals"])
+        self.assertIn(learning_data["proposals"][0]["mechanism"], ("test", "verifier"))
+        self.assertIn("edit_brain", learning_data["prohibited_actions"])
+        self.assertIn("open_pr", learning_data["prohibited_actions"])
+
+        # 7. Rework metrics & post-acceptance evaluation (read-only).
+        metrics_path = self.write_json(
+            "e2e-metrics.json",
+            {
+                "spec": "#880",
+                "window": {
+                    "label": "e2e-ab-post-acceptance",
+                    "start": "2026-12-01T00:00:00Z",
+                    "end": "2026-12-20T00:00:00Z",
+                    "status": "complete",
+                },
+                "orchestration_identities": ["deliver-spec-bot"],
+                "sharing_scope": {
+                    "mode": "local_only",
+                    "authorized_targets": [],
+                    "publish_by_default": False,
+                },
+                "tickets": [
+                    {
+                        "id": "#201",
+                        "accepted": True,
+                        "accepted_revision": "sha_201_v1",
+                        "duration": {"value": 300, "unit": "seconds"},
+                    },
+                    {
+                        "id": "#202",
+                        "accepted": True,
+                        "accepted_revision": "final_base_sha",
+                        "duration": {"value": 600, "unit": "seconds"},
+                    },
+                ],
+                "entries": [
+                    {
+                        "id": "m-v-201",
+                        "author": "deliver-spec-bot",
+                        "spec": "#880",
+                        "ticket": "#201",
+                        "pr": "#301",
+                        "revision": "sha_201_v1",
+                        "stage": "verification",
+                        "attempt": 0,
+                        "verdict": "PASS",
+                        "evidence": "verify-pr passed on sha_201_v1",
+                    },
+                    {
+                        "id": "m-v-202-fail",
+                        "author": "deliver-spec-bot",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "pr": "#302",
+                        "revision": "sha_202_v1",
+                        "stage": "spec_verification",
+                        "attempt": 0,
+                        "verdict": "FAIL",
+                        "failure_class": "ab_report_download_ignores_persisted_selection",
+                        "evidence": "verify-spec failed on candidate sha_202_v1 (fixed_b)",
+                    },
+                    {
+                        "id": "m-res-202",
+                        "author": "deliver-spec-bot",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "pr": "#302",
+                        "revision": "sha_202_v1",
+                        "stage": "correction_reservation",
+                        "attempt": 1,
+                        "evidence": "Reserved attempt 1 on sha_202_v1",
+                    },
+                    {
+                        "id": "m-out-202",
+                        "author": "deliver-spec-bot",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "pr": "#302",
+                        "revision": "sha_202_v2",
+                        "stage": "correction_outcome",
+                        "attempt": 1,
+                        "disposition": "success",
+                        "evidence": "Executed attempt 1 producing sha_202_v2",
+                    },
+                    {
+                        "id": "m-v-202-pass",
+                        "author": "deliver-spec-bot",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "pr": "#302",
+                        "revision": "final_base_sha",
+                        "stage": "spec_verification",
+                        "attempt": 1,
+                        "verdict": "PASS",
+                        "evidence": "verify-spec passed on final_base_sha",
+                    },
+                ],
+                "follow_ups": [
+                    {
+                        "id": "fw-ab-e2e",
+                        "spec": "#880",
+                        "ticket": "#202",
+                        "journey_id": "J-AB-REPORT",
+                        "revision": "final_base_sha",
+                        "window_start": "2026-12-20T00:00:00Z",
+                        "window_end": "2026-12-27T00:00:00Z",
+                        "window_status": "complete",
+                        "regressions": [],
+                    }
+                ],
+            },
+        )
+        metrics_proc = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(metrics_path), "--json")
+        self.assertEqual(metrics_proc.returncode, 0, metrics_proc.stdout + metrics_proc.stderr)
+        metrics_data = json.loads(metrics_proc.stdout)
+        self.assertEqual(metrics_data["delivery_outcome"]["executed_corrections"]["numerator"], 1)
+        self.assertEqual(metrics_data["post_acceptance_effect"]["follow_up_status"], "zero_regressions")
+        self.assertFalse(metrics_data["production_access"])
+        self.assertFalse(metrics_data["external_telemetry_collected"])
+        self.assertIn("access_production", metrics_data["safety"]["prohibited_actions"])
+        self.assertIn("publish_by_default", metrics_data["safety"]["prohibited_actions"])
+
+    def test_post_merge_final_base_failure_keeps_history_and_forbids_auto_revert(self):
+        gh = SimulatedGitHub()
+        gh.open_pr("#201", "#301", "sha_201_v1")
+        gh.merge_pr("#201", "#301", "base_after_201")
+        gh.open_pr("#202", "#302", "sha_202_v1")
+        gh.merge_pr("#202", "#302", "final_base_broken")
+
+        # Post-merge verify-spec detects fixed_a failure on final_base_broken.
+        vspec_fail = self.run_installed(
+            "verify-spec",
+            "scripts/verify_spec_journeys.py",
+            "--spec-map",
+            str(self.fixtures / "spec-complete.json"),
+            "--fixture",
+            str(self.fixtures / "ab_integrated_fixture.py"),
+            "--reference-dir",
+            str(self.fixtures / "references"),
+            "--revision-kind",
+            "final_base",
+            "--evaluated-revision",
+            "final_base_broken",
+            "--variant",
+            "fixed-a",
+            "--json",
+        )
+        self.assertEqual(vspec_fail.returncode, 1, vspec_fail.stdout + vspec_fail.stderr)
+        self.assertEqual(json.loads(vspec_fail.stdout)["verdict"], "FAIL")
+
+        gh.add_final_base_spec_verification(
+            "final_base_broken",
+            "FAIL",
+            "verify_spec_journeys.py detected fixed_a on final_base_broken",
+            reproduction="Switch to B and download -> received A bytes on final_base_broken",
+            next_action="Open a follow-up fix ticket on master and rerun verify-spec.",
+        )
+
+        decision = self.plan_next(gh, "snap-post-merge-fail.json")
+        self.assertEqual(decision["action"], "pause")
+        self.assertEqual(decision["integration_status"], "tickets_integrated")
+        self.assertEqual(decision["acceptance_status"], "pending")
+        self.assertEqual(decision["pause_target"], "parent_spec")
+        self.assertIn("auto_revert", decision["prohibited_actions"])
+        self.assertIn("reopen_prs", decision["prohibited_actions"])
+        self.assertIn("consume_closed_pr_attempts", decision["prohibited_actions"])
+
+    def test_missing_independent_reference_returns_inconclusive_with_unlock_condition(self):
+        empty_refs = self.consumer / "empty-refs"
+        empty_refs.mkdir()
+        proc = self.run_installed(
+            "verify-spec",
+            "scripts/verify_spec_journeys.py",
+            "--spec-map",
+            str(self.fixtures / "spec-complete.json"),
+            "--fixture",
+            str(self.fixtures / "ab_integrated_fixture.py"),
+            "--reference-dir",
+            str(empty_refs),
+            "--revision-kind",
+            "final_base",
+            "--evaluated-revision",
+            "rev_missing_ref",
+            "--variant",
+            "correct",
+            "--json",
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["verdict"], "INCONCLUSIVE")
+        self.assertTrue(data["unlock_condition"].strip())
+
+    def test_verification_boundaries_explicitly_classify_automated_simulated_and_harness_checks(self):
+        self.assertEqual(
+            set(VERIFICATION_BOUNDARIES.keys()),
+            {"automated", "simulated", "real_harness_dependent"},
+        )
+        for category, items in VERIFICATION_BOUNDARIES.items():
+            self.assertTrue(items, f"Category {category} must not be empty")
+            self.assertEqual(len(items), len(set(items)), f"Duplicate entries in {category}")
+        # Categories must be mutually exclusive.
+        all_items = [item for items in VERIFICATION_BOUNDARIES.values() for item in items]
+        self.assertEqual(len(all_items), len(set(all_items)))
+
+
+if __name__ == "__main__":
+    unittest.main()

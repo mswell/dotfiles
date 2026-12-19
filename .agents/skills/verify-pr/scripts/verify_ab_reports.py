@@ -10,7 +10,12 @@ import sys
 import tempfile
 
 
-ROOT = Path(__file__).resolve().parents[4]
+def _detect_workspace_root() -> Path:
+    parents = Path(__file__).absolute().parents
+    return parents[4] if len(parents) > 4 else Path.cwd()
+
+
+ROOT = _detect_workspace_root()
 DEFAULT_FIXTURE = ROOT / "tests/fixtures/verify-pr/ab_reports_fixture.py"
 DEFAULT_REFERENCE_DIR = ROOT / "tests/fixtures/verify-pr/references"
 
