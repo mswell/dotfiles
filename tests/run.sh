@@ -9,3 +9,4 @@ bash tests/test_recon_pipeline.sh
 python3 -m unittest tests/test_mongodb_core.py
 python3 tests/test_install_team_skills.py
 python3 tests/test_frame_coverage.py
+python3 tests/test_prepare_issue_map.py

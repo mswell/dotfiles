@@ -1,0 +1,18 @@
+{
+  "mode": "standalone",
+  "issue": "#42",
+  "criteria": [
+    {
+      "key": "standalone-export-csv",
+      "consumer": "CLI user",
+      "input": "Valid JSON report with two records",
+      "initial_state": "No output CSV file exists yet",
+      "action": "Run the export command targeting report.csv",
+      "expected": "report.csv is written with header row and two data rows",
+      "preserved_properties": [
+        "Source JSON file remains unmodified"
+      ],
+      "test_interface": "CLI invocation checking exit status and output file contents"
+    }
+  ]
+}
