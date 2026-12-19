@@ -51,7 +51,7 @@ O parecer distingue resultados reproduzidos pelo verificador daqueles informados
 
 Em `deliver-spec`, o orquestrador lê uma issue pai/spec no GitHub e executa seus tickets abertos um por vez, respeitando as dependências declaradas.
 Para cada ticket, ele mantém o estado da rodada e um dossiê compacto na sessão pai, delega a implementação para uma sessão filha limpa de `deliver-issue` (preservando o `team-code-review` interno) e delega a verificação para outra sessão filha independente de `verify-pr`.
-Ao relançar a skill, o GitHub indica quais tickets já concluíram, quais têm PR aberto para verificar e quais ainda precisam de implementação.
+Ao relançar a skill, o GitHub indica quais tickets já concluíram, quais têm PR aberto para verificar e quais ainda precisam de implementação (decisão mecânica reproduzível em modo somente leitura via `.agents/skills/deliver-spec/scripts/plan_next_action.py`, mantendo releitura ao vivo antes de qualquer efeito).
 Um `FAIL` ou falha de CI após parecer positivo permite até duas correções no mesmo PR, cada uma seguida de nova verificação independente.
 Ao pausar, a skill registra o motivo, as tentativas e o que destrava a retomada em um comentário no PR, ou na issue se ainda não houver PR aberto.
 Quando o harness não suporta isolamento real para o verificador, o fluxo bloqueia o auto-merge e entrega o PR aberto para revisão humana.

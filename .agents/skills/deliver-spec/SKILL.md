@@ -40,6 +40,11 @@ For the next unblocked ticket, choose one path:
 - If it has no linked open PR or confirmed merge, start delivery.
 - If it is still open after a confirmed merge, or the PR link or base is ambiguous, pause for reconciliation rather than starting duplicate work.
 
+To compute the mechanical next queue decision reproducibly without adding a separate state store, normalize the live GitHub and local-cleanup snapshot into JSON and run `python3 <skill-directory>/scripts/plan_next_action.py <snapshot.json> [--json]` using the [bundled planner](scripts/plan_next_action.py).
+- **Input snapshot**: `spec`, `target_base`, `orchestrator_identity`, `harness` (`verifier_isolation_available`, `deferred_merge_bound_to_head`), `local_state` (`base_synced_to_remote`, `pending_cleanup`), and `tickets` with `id`, `state`, `state_reason`, `dependencies`, `external_dependencies`, `linked_prs` (`id`, `state`, `base`, `head`, `merged`, `merged_head`, `link_verified`, `merge_request`, `ci`), and attributable `comments` (`merge_intent`, `pause`, `delivery_outcome`, `verification`, `correction_reservation`, `correction_outcome`).
+- **Output decision**: `mode` (`read_only`), `live_recheck_required` (`true`), proposed `action` (`cancel_pending_merge`, `wait_for_merge`, `pause`, `sync_and_cleanup`, `sync_base`, `deliver_ticket`, `verify_pr`, `wait_for_ci`, `correct_pr`, `merge_pr`, or `complete_spec`), `ticket`, `pr`, `head`, `attempts_used`, `next_attempt`, `reason`, `evidence`, and `unlock_condition` when applicable.
+- The planner makes no network calls, writes no state, triggers no merges, and cleans no files; always re-read live GitHub state before executing any side effect.
+
 ## Deliver in a fresh session
 
 Launch a fresh child session using the current harness's delegation mechanism to run `deliver-issue`.

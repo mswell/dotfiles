@@ -140,6 +140,14 @@ Use the A/B report download scenario (report A selected while B is latest; reloa
 - **Head change, legacy gaps, deduplication, and scope preservation** (`head-change-history-and-legacy.json`): reconstruct across `b0` (legacy record with missing fields), `b1` (duplicate review checkpoint + `FAIL` on A/B download), an unattributed comment, and `b2` (correction preserving the authorized ticket/PR scope + `independent_review` + isolated `verify-pr` `PASS`). Expect `b0` preserved with explicit `legacy_missing:*` gaps, `b1` marked historical without being overwritten by `b2`, duplicate and unattributed comments filtered, private logs/secrets rejected, and scope escalations or comment-sourced permissions rejected across initial delegation, resume, and correction.
   Repeat after a head change with verifier isolation unavailable and expect `pause_before_merge` while preserving prior head history.
 
+## Plan the next queue action in read-only mode
+
+Use `.agents/skills/deliver-spec/scripts/plan_next_action.py` with the normalized synthetic snapshots under `tests/fixtures/deliver-spec/queue/` (and `tests/test_deliver_spec_queue_planner.py`) derived from the scenarios above and the A/B report download spec:
+
+- **Resume and healthy path** (`resume-open-pr.json`): skip merged A, dispatch `verify_pr` on B's open PR at `b1` without redelivering, advance through `wait_for_ci`, `merge_pr`, `sync_and_cleanup`, `deliver_ticket` for C, and `complete_spec`.
+- **Priority and blockers** (`pending-merge-reconciliation.json`, `two-corrections-exhausted.json`): prioritize pending merge cancellation (even when the ticket is now blocked) and active attributable pauses or `blocked` outcomes before eligible work; pause on dependency cycles, ambiguous PR links/bases, interrupted attempts without result on an unchanged head, dependencies closed without merge, conflicting records, and exhausted 2/2 corrections across restarts.
+- **Head freshness, determinism, and read-only safety**: ignore stale CI failures from older heads without spending an attempt, require fresh verification on any new head, return byte-identical JSON when input lists are shuffled, perform zero network/write/merge/cleanup side effects, and keep `live_recheck_required: true`.
+
 ## Verify integrated frame coverage
 
 The open PR for the final ticket claims full coverage of two approved frames, A and B.

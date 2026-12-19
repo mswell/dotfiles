@@ -1,0 +1,67 @@
+{
+  "spec": "#88",
+  "target_base": "master",
+  "orchestrator_identity": "deliver-spec-bot",
+  "harness": {
+    "verifier_isolation_available": true,
+    "deferred_merge_bound_to_head": true
+  },
+  "local_state": {
+    "base_synced_to_remote": true,
+    "pending_cleanup": []
+  },
+  "tickets": [
+    {
+      "id": "#89",
+      "title": "Ticket A: prepare journey map for A/B reports",
+      "state": "closed",
+      "state_reason": "completed",
+      "dependencies": [],
+      "linked_prs": [
+        {
+          "id": "#100",
+          "state": "closed",
+          "base": "master",
+          "head": "a1",
+          "merged": true,
+          "merged_head": "a1",
+          "link_verified": true
+        }
+      ],
+      "comments": []
+    },
+    {
+      "id": "#94",
+      "title": "Ticket B: fix A/B report download selection",
+      "state": "open",
+      "dependencies": ["#89"],
+      "linked_prs": [
+        {
+          "id": "#105",
+          "state": "open",
+          "base": "master",
+          "head": "b1",
+          "merged": false,
+          "link_verified": true,
+          "merge_request": {
+            "pending": false
+          },
+          "ci": {
+            "head": "b1",
+            "status": "pending",
+            "checks": ["tests"]
+          }
+        }
+      ],
+      "comments": []
+    },
+    {
+      "id": "#96",
+      "title": "Ticket C: integrate cross-ticket acceptance",
+      "state": "open",
+      "dependencies": ["#94"],
+      "linked_prs": [],
+      "comments": []
+    }
+  ]
+}
