@@ -592,6 +592,32 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
                 self.assertEqual(out["attempts_used"], 1)
                 self.assertEqual(out["next_attempt"], 2)
 
+    def test_conflicting_correction_input_heads_block_retry_but_legacy_outcomes_remain_valid(self):
+        for input_head, expected in (
+            ("b0", "pause"), ("duplicate", "pause"), ("b1", "correct_pr"), (None, "correct_pr")
+        ):
+            with self.subTest(input_head=input_head):
+                snap = self.paused_after_one_reservation(1)
+                comments = snap["tickets"][1]["comments"]
+                outcome = next(c for c in comments if c["kind"] == "correction_outcome")
+                if input_head is None:
+                    del outcome["input_head"]
+                elif input_head == "duplicate":
+                    comments.append(dict(outcome, id="c-out-1-copy", input_head="b0"))
+                else:
+                    outcome["input_head"] = input_head
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                if expected == "pause":
+                    self.assertEqual(out["reason"], "conflicting_orchestration_records")
+                    self.assertIn("input_head", " ".join(out["evidence"]))
+                    self.assertIsNone(out["next_attempt"])
+                else:
+                    self.assertEqual(out["next_attempt"], 2)
+
     def test_interrupted_second_attempt_that_pushed_b3_verifies_b3_keeping_two_attempts(self):
         snap = self.load_fixture("two-corrections-exhausted.json")
         # Remove c-v-b3 so b3 has not been verified yet after restart

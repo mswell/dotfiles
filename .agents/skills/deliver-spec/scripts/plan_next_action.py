@@ -245,6 +245,7 @@ def analyze_records(snapshot, ticket):
 
     reservations = {}
     outcomes = {}
+    outcome_records = []
     verifications = {}
     delivery_outcomes = {}
     merge_intents = []
@@ -300,6 +301,7 @@ def analyze_records(snapshot, ticket):
                 )
                 continue
             max_attempt = max(max_attempt, attempt)
+            outcome_records.append(c)
             if attempt in outcomes:
                 prev = outcomes[attempt]
                 if (
@@ -339,10 +341,20 @@ def analyze_records(snapshot, ticket):
             else:
                 verifications[key] = c
 
-    for attempt, outcome in sorted(outcomes.items()):
+    # Check every report before relying on one outcome per attempt.
+    for outcome in outcome_records:
+        attempt = outcome["attempt"]
         if attempt not in reservations:
             conflicts.append(
                 f"correction_outcome for attempt {attempt} on ticket {ticket['id']} has no matching reservation"
+            )
+            continue
+        reserved_head = reservations[attempt].get("input_head")
+        reported_head = outcome.get("input_head")
+        if is_nonempty_str(reserved_head) and is_nonempty_str(reported_head) and reserved_head != reported_head:
+            conflicts.append(
+                f"Conflicting input_head for attempt {attempt} on ticket {ticket['id']}: "
+                f"reserved {reserved_head}, reported {reported_head}"
             )
 
     highest_reserved = max(reservations, default=0)

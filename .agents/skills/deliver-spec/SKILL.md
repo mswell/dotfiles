@@ -68,6 +68,7 @@ The planner reports the highest valid count across attributable reservations, ou
 An active pause still blocks work.
 Reconcile unknown or invalid counts, active counts that differ from reservations and any count above the highest reservation before resuming.
 An older resolved pause with a lower count preserves later reservations.
+If both a reservation and its outcome report `input_head`, reconcile any mismatch before resuming.
 
 ## Deliver in a fresh session
 
