@@ -1073,14 +1073,36 @@ def plan_next_action(snapshot):
             pause_target="parent_spec",
         )
 
+    open_prs_by_ticket = {
+        ticket["id"]: sorted(
+            [pr for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")],
+            key=lambda p: natural_key(p.get("id") or ""),
+        )
+        for ticket in tickets
+    }
+
+    def pause_ticket(tid, reason, *, evidence, unlock_condition):
+        open_prs = open_prs_by_ticket[tid]
+        target = open_prs[0] if len(open_prs) == 1 else {}
+        if not is_nonempty_str(target.get("id")) or target.get("link_verified") is False:
+            target = {}
+        return build_decision(
+            snapshot,
+            "pause",
+            reason,
+            ticket=tid,
+            pr=target.get("id"),
+            head=target.get("head"),
+            attempts_used=records_by_ticket[tid]["attempts_used"],
+            evidence=evidence,
+            unlock_condition=unlock_condition,
+        )
+
     # Priority 1: Pending merge / merge queue reconciliation across ALL tickets (even blocked ones).
     for ticket in tickets:
         tid = ticket["id"]
         rec = records_by_ticket[tid]
-        open_prs = sorted(
-            [pr for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")],
-            key=lambda p: natural_key(p.get("id") or ""),
-        )
+        open_prs = open_prs_by_ticket[tid]
         for pr in open_prs:
             mr = pr.get("merge_request") or {}
             if mr.get("pending") is not True:
@@ -1251,22 +1273,11 @@ def plan_next_action(snapshot):
                 evidence=[f"Orchestration records for ticket {tid} could not be read reliably"],
                 unlock_condition=f"Restore read access to GitHub comments on ticket {tid} and its linked PRs.",
             )
-        open_prs_for_ticket = sorted(
-            [pr for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")],
-            key=lambda p: natural_key(p.get("id") or ""),
-        )
-        target = open_prs_for_ticket[0] if len(open_prs_for_ticket) == 1 else {}
-        if not is_nonempty_str(target.get("id")) or target.get("link_verified") is False:
-            target = {}
+        open_prs_for_ticket = open_prs_by_ticket[tid]
         if rec["conflicts"]:
-            return build_decision(
-                snapshot,
-                "pause",
+            return pause_ticket(
+                tid,
                 "conflicting_orchestration_records",
-                ticket=tid,
-                pr=target.get("id"),
-                head=target.get("head"),
-                attempts_used=rec["attempts_used"],
                 evidence=rec["conflicts"],
                 unlock_condition=f"Reconcile conflicting orchestration records on ticket {tid} before resuming.",
             )
@@ -1277,14 +1288,9 @@ def plan_next_action(snapshot):
                 evidence.append(pause["evidence"])
             if pause.get("reason"):
                 evidence.append(f"Recorded pause reason: {pause['reason']}")
-            return build_decision(
-                snapshot,
-                "pause",
+            return pause_ticket(
+                tid,
                 "attributable_pause_active",
-                ticket=tid,
-                pr=target.get("id"),
-                head=target.get("head"),
-                attempts_used=rec["attempts_used"],
                 evidence=evidence,
                 unlock_condition=pause.get("unlock_condition")
                 or f"Resolve the recorded blocker on ticket {tid} and mark the pause resolved.",
@@ -1296,14 +1302,9 @@ def plan_next_action(snapshot):
                 evidence.append(blocked["evidence"])
             if blocked.get("reason"):
                 evidence.append(f"Recorded blocked reason: {blocked['reason']}")
-            return build_decision(
-                snapshot,
-                "pause",
+            return pause_ticket(
+                tid,
                 "blocked_outcome_pending_pause",
-                ticket=tid,
-                pr=target.get("id"),
-                head=target.get("head"),
-                attempts_used=rec["attempts_used"],
                 evidence=evidence,
                 unlock_condition=blocked.get("unlock_condition")
                 or f"Resolve the blocked delivery outcome on ticket {tid} before resuming.",
@@ -1461,11 +1462,9 @@ def plan_next_action(snapshot):
         cycle = find_dependency_cycle(open_tickets)
         if cycle:
             cycle_str = " -> ".join(cycle)
-            return build_decision(
-                snapshot,
-                "pause",
+            return pause_ticket(
+                cycle[0],
                 "dependency_cycle",
-                ticket=cycle[0],
                 evidence=[f"Dependency cycle detected among open tickets: {cycle_str}"],
                 unlock_condition=f"Break the dependency cycle ({cycle_str}) in GitHub issue declarations.",
             )
@@ -1480,11 +1479,9 @@ def plan_next_action(snapshot):
             ]
             if closed_unmerged_deps:
                 deps_str = ", ".join(closed_unmerged_deps)
-                return build_decision(
-                    snapshot,
-                    "pause",
+                return pause_ticket(
+                    t["id"],
                     "dependency_closed_without_merge",
-                    ticket=t["id"],
                     evidence=[
                         f"Ticket {t['id']} depends on {deps_str}, which is closed without a confirmed merged PR to '{target_base}'"
                     ],
@@ -1497,11 +1494,9 @@ def plan_next_action(snapshot):
         ]
         ext_deps = sorted(first_blocked.get("external_dependencies", []), key=natural_key)
         all_unresolved = missing_deps + ext_deps
-        return build_decision(
-            snapshot,
-            "pause",
+        return pause_ticket(
+            first_blocked["id"],
             "unresolved_dependency",
-            ticket=first_blocked["id"],
             evidence=[
                 f"No open ticket is unblocked; ticket {first_blocked['id']} awaits unresolved dependencies: {', '.join(all_unresolved)}"
             ],
@@ -1510,10 +1505,7 @@ def plan_next_action(snapshot):
 
     # Prefer an unblocked ticket that already has an open PR in flight, then canonical ticket order.
     def ticket_selection_key(t):
-        has_open_pr = any(
-            pr.get("state") == "open" and not pr.get("merged") for pr in t.get("linked_prs", [])
-        )
-        return (0 if has_open_pr else 1, natural_key(t["id"]))
+        return (0 if open_prs_by_ticket[t["id"]] else 1, natural_key(t["id"]))
 
     selected = sorted(unblocked_tickets, key=ticket_selection_key)[0]
     tid = selected["id"]
@@ -1537,7 +1529,7 @@ def plan_next_action(snapshot):
             unlock_condition=f"Close ticket {tid} or reconcile its merged PR {mpr.get('id')} in GitHub.",
         )
 
-    open_prs = [pr for pr in linked_prs if pr.get("state") == "open" and not pr.get("merged")]
+    open_prs = open_prs_by_ticket[tid]
 
     if len(open_prs) > 1:
         pr_ids = ", ".join(pr.get("id", "<unknown>") for pr in open_prs)

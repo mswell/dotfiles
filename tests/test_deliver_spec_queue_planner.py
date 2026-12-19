@@ -346,8 +346,71 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
         out = json.loads(res.stdout)
         self.assertEqual(out["action"], "pause")
         self.assertEqual(out["reason"], "dependency_cycle")
+        self.assertEqual(out["pause_target"], "ticket")
+        self.assertEqual(out["attempts_used"], 0)
         self.assertTrue(any("#94" in e and "#96" in e for e in out["evidence"]))
         self.assertTrue(out["unlock_condition"])
+
+    def test_dependency_pauses_keep_the_blocked_tickets_budget_and_open_pr(self):
+        for reason in ("unresolved_dependency", "dependency_cycle", "dependency_closed_without_merge"):
+            with self.subTest(reason=reason):
+                snap = self.load_fixture("two-corrections-exhausted.json")
+                previous, blocked, downstream = snap["tickets"]
+                if reason == "unresolved_dependency":
+                    blocked["external_dependencies"] = ["#999"]
+                elif reason == "dependency_cycle":
+                    blocked["dependencies"] = [downstream["id"]]
+                else:
+                    previous["linked_prs"] = []
+
+                result = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                decision = json.loads(result.stdout)
+                self.assertEqual(decision["action"], "pause")
+                self.assertEqual(decision["reason"], reason)
+                self.assertEqual(decision["ticket"], blocked["id"])
+                self.assertEqual(decision["attempts_used"], 2)
+                self.assertIsNone(decision["next_attempt"])
+                self.assertEqual(decision["pause_target"], "pr")
+                self.assertEqual((decision["pr"], decision["head"]), ("#105", "b3"))
+
+    def test_external_dependency_pause_preserves_the_next_attempt_after_resume(self):
+        for link in ("unique", "ambiguous", "unverified"):
+            with self.subTest(link=link):
+                snap = self.load_fixture("two-corrections-exhausted.json")
+                ticket = snap["tickets"][1]
+                ticket["external_dependencies"] = ["#999"]
+                ticket["comments"] = [c for c in ticket["comments"] if c["id"] != "c-res-2"]
+                pr = ticket["linked_prs"][0]
+                if link == "ambiguous":
+                    ticket["linked_prs"].append(dict(pr, id="#109", head="other"))
+                elif link == "unverified":
+                    pr["link_verified"] = False
+
+                result = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                decision = json.loads(result.stdout)
+                self.assertEqual(decision["action"], "pause")
+                self.assertEqual(decision["reason"], "unresolved_dependency")
+                self.assertEqual(decision["ticket"], ticket["id"])
+                self.assertEqual(decision["attempts_used"], 1)
+                self.assertIsNone(decision["next_attempt"])
+                if link != "unique":
+                    self.assertEqual(decision["pause_target"], "ticket")
+                    self.assertIsNone(decision["pr"])
+                    self.assertIsNone(decision["head"])
+                    continue
+
+                self.assertEqual(decision["pause_target"], "pr")
+                self.assertEqual((decision["pr"], decision["head"]), (pr["id"], pr["head"]))
+                ticket["external_dependencies"] = []
+                resumed = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                after = json.loads(resumed.stdout)
+                self.assertEqual(after["action"], "correct_pr")
+                self.assertEqual((after["pr"], after["head"]), (pr["id"], pr["head"]))
+                self.assertEqual(after["attempts_used"], 1)
+                self.assertEqual(after["next_attempt"], 2)
 
     def test_ambiguous_pr_link_pauses(self):
         snap = self.load_fixture("resume-open-pr.json")
