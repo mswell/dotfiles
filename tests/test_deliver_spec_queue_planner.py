@@ -528,6 +528,348 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
         self.assertEqual(out["reason"], "correction_attempts_exhausted")
         self.assertTrue(out["unlock_condition"])
 
+    def paused_after_one_reservation(self, attempts_used, resolved=True):
+        snap = self.load_fixture("two-corrections-exhausted.json")
+        ticket = snap["tickets"][1]
+        ticket["comments"] = [c for c in ticket["comments"] if c["id"] != "c-res-2"]
+        ticket["comments"].append({
+            "id": "pause-b3",
+            "kind": "pause",
+            "author": snap["orchestrator_identity"],
+            "spec": snap["spec"],
+            "ticket": ticket["id"],
+            "pr": "#105",
+            "head": "b3",
+            "attempts_used": attempts_used,
+            "resolved": resolved,
+        })
+        return snap
+
+    def test_pause_preserves_the_highest_attempt_until_reservations_are_reconciled(self):
+        for resolved in (True, False):
+            for reservations in (0, 1):
+                with self.subTest(resolved=resolved, reservations=reservations):
+                    snap = self.paused_after_one_reservation(2, resolved)
+                    ticket = snap["tickets"][1]
+                    if not reservations:
+                        ticket["comments"] = [
+                            c for c in ticket["comments"] if c["id"] not in ("c-res-1", "c-out-1")
+                        ]
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["action"], "pause")
+                    self.assertEqual(out["reason"], "conflicting_orchestration_records")
+                    self.assertEqual(out["attempts_used"], 2)
+                    self.assertIsNone(out["next_attempt"])
+                    self.assertIn("pause-b3", " ".join(out["evidence"]))
+                    self.assertTrue(out["unlock_condition"])
+
+    def test_resolved_pause_with_an_unknown_or_invalid_count_requires_reconciliation(self):
+        for value in (None, True, -1, 3, "2", "unknown", "absent"):
+            with self.subTest(attempts_used=value):
+                snap = self.paused_after_one_reservation(value)
+                if value == "absent":
+                    del snap["tickets"][1]["comments"][-1]["attempts_used"]
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], "pause")
+                self.assertEqual(out["reason"], "conflicting_orchestration_records")
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertIsNone(out["next_attempt"])
+
+    def test_pause_with_blank_pr_targets_a_single_open_pr_or_the_ticket(self):
+        for ambiguous in (False, True):
+            with self.subTest(ambiguous=ambiguous):
+                snap = self.paused_after_one_reservation(1, resolved=False)
+                ticket = snap["tickets"][1]
+                ticket["comments"][-1]["pr"] = "   "
+                if ambiguous:
+                    ticket["linked_prs"].append(dict(ticket["linked_prs"][0], id="#106"))
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], "pause")
+                self.assertEqual(out["reason"], "attributable_pause_active")
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertEqual(out["pause_target"], "ticket" if ambiguous else "pr")
+                self.assertEqual(out["pr"], None if ambiguous else "#105")
+                self.assertEqual(out["head"], None if ambiguous else "b3")
+
+    def test_resolved_pause_does_not_reset_or_block_later_reservations(self):
+        for count in (0, 1):
+            with self.subTest(count=count):
+                snap = self.paused_after_one_reservation(count)
+                if count == 0:
+                    snap["tickets"][1]["comments"][-1]["head"] = "b1"
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], "correct_pr")
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertEqual(out["next_attempt"], 2)
+
+    def test_conflicting_correction_input_heads_block_retry_but_legacy_outcomes_remain_valid(self):
+        for input_head, expected in (
+            ("b0", "pause"), ("duplicate", "pause"), ("b1", "correct_pr"), (None, "correct_pr")
+        ):
+            with self.subTest(input_head=input_head):
+                snap = self.paused_after_one_reservation(1)
+                comments = snap["tickets"][1]["comments"]
+                outcome = next(c for c in comments if c["kind"] == "correction_outcome")
+                if input_head is None:
+                    del outcome["input_head"]
+                elif input_head == "duplicate":
+                    comments.append(dict(outcome, id="c-out-1-copy", input_head="b0"))
+                else:
+                    outcome["input_head"] = input_head
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                if expected == "pause":
+                    self.assertEqual(out["reason"], "conflicting_orchestration_records")
+                    self.assertIn("input_head", " ".join(out["evidence"]))
+                    self.assertIsNone(out["next_attempt"])
+                else:
+                    self.assertEqual(out["next_attempt"], 2)
+
+    def test_outcome_must_match_the_reserved_pr_even_with_duplicate_reports(self):
+        for reported_pr, duplicate, expected in (
+            ("#102", False, "pause"),
+            ("#102", True, "pause"),
+            ("#109", True, "pause"),
+            ("#105", True, "correct_pr"),
+        ):
+            with self.subTest(reported_pr=reported_pr, duplicate=duplicate):
+                snap = self.load_fixture("two-corrections-exhausted.json")
+                ticket = snap["tickets"][1]
+                pr = ticket["linked_prs"][0]
+                pr["head"] = pr["ci"]["head"] = "b1"
+                if reported_pr != pr["id"]:
+                    ticket["linked_prs"].append({
+                        "id": reported_pr, "state": "closed", "base": "master", "merged": False, "head": "b2",
+                    })
+                ticket["comments"] = [
+                    c for c in ticket["comments"] if c["id"] in ("c-v-b1", "c-res-1", "c-out-1")
+                ]
+                outcome = next(c for c in ticket["comments"] if c["kind"] == "correction_outcome")
+                if duplicate:
+                    ticket["comments"].append(dict(outcome, id="c-out-1-copy"))
+                outcome["pr"] = reported_pr
+
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                if expected == "pause":
+                    self.assertEqual(out["reason"], "conflicting_orchestration_records")
+                    self.assertEqual(out["pause_target"], "pr")
+                    self.assertEqual((out["pr"], out["head"]), ("#105", "b1"))
+                    self.assertIsNone(out["next_attempt"])
+                    self.assertTrue(out["unlock_condition"])
+                    self.assertTrue(any(pr["id"] in e and reported_pr in e for e in out["evidence"]))
+                else:
+                    self.assertEqual(out["next_attempt"], 2)
+
+    def correction_snapshot(self, head="b1", pending=False):
+        snap = self.load_fixture("two-corrections-exhausted.json")
+        ticket = snap["tickets"][1]
+        ticket["comments"] = [
+            c for c in ticket["comments"] if c.get("attempt") == 1 or c.get("head") == head
+        ]
+        pr = ticket["linked_prs"][0]
+        pr["head"] = pr["ci"]["head"] = head
+        if pending:
+            pr["merge_request"].update(
+                pending=True, expected_head=head, attributable=True, cancelable=True, bound_to_head=True
+            )
+        ticket["linked_prs"].append({
+            "id": "#106", "state": "closed", "base": "master", "merged": False, "head": "b2",
+        })
+        return snap
+
+    def test_missing_correction_pr_preserves_attempt_and_blocks_retry_merge_and_wait(self):
+        for value in ("omitted", None, "", "  "):
+            for head, pending in (("b1", False), ("b2", False), ("b2", True)):
+                with self.subTest(pr=value, head=head, pending=pending):
+                    snap = self.correction_snapshot(head, pending)
+                    for comment in snap["tickets"][1]["comments"]:
+                        if comment.get("attempt") == 1:
+                            if value == "omitted":
+                                del comment["pr"]
+                            else:
+                                comment["pr"] = value
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["attempts_used"], 1)
+                    self.assertEqual(out["action"], "cancel_pending_merge" if pending else "pause")
+                    self.assertEqual((out["pr"], out["head"]), ("#105", head))
+                    self.assertIsNone(out["next_attempt"])
+                    if not pending:
+                        self.assertIn("PR", " ".join(out["evidence"]))
+                        self.assertTrue(out["unlock_condition"])
+
+    def test_legacy_reservation_cannot_hide_conflicting_input_heads_in_duplicate_outcomes(self):
+        for duplicate_head, expected in (("b1", "correct_pr"), ("other", "pause")):
+            with self.subTest(duplicate_head=duplicate_head):
+                snap = self.correction_snapshot()
+                comments = snap["tickets"][1]["comments"]
+                reservation = next(c for c in comments if c["kind"] == "correction_reservation")
+                outcome = next(c for c in comments if c["kind"] == "correction_outcome")
+                del reservation["input_head"]
+                comments.append(dict(outcome, id="c-out-2-copy", input_head=duplicate_head))
+                # The first report in canonical order is also missing its input.
+                legacy = dict(outcome, id="c-out-0")
+                del legacy["input_head"]
+                comments.append(legacy)
+
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertEqual(out["next_attempt"], 2 if expected == "correct_pr" else None)
+                if expected == "pause":
+                    self.assertIn("input_head", " ".join(out["evidence"]))
+                comments.reverse()
+                self.assertEqual(self.run_planner(self.write_snapshot(snap)).stdout, res.stdout)
+
+    def test_legacy_reservation_duplicate_keeps_the_confirmed_input(self):
+        for interrupted, expected in ((False, "correct_pr"), (True, "pause")):
+            with self.subTest(interrupted=interrupted):
+                snap = self.correction_snapshot()
+                ticket = snap["tickets"][1]
+                reservation = next(c for c in ticket["comments"] if c["kind"] == "correction_reservation")
+                legacy = dict(reservation, id="c-res-0")
+                del legacy["input_head"]
+                ticket["comments"].insert(0, legacy)
+                if interrupted:
+                    ticket["comments"] = [c for c in ticket["comments"] if c["kind"] != "correction_outcome"]
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                if interrupted:
+                    self.assertEqual(out["reason"], "interrupted_attempt_without_result")
+
+    def test_correction_outcome_needs_a_valid_disposition_to_resume(self):
+        for disposition, expected in (
+            ("omitted", "pause"), (None, "pause"), ("", "pause"), ("unknown", "pause"),
+            ("blocked", "pause"), ("stale", "merge_pr"), ("success", "merge_pr"),
+        ):
+            with self.subTest(disposition=disposition):
+                snap = self.correction_snapshot("b2")
+                comments = snap["tickets"][1]["comments"]
+                outcome = next(c for c in comments if c["kind"] == "correction_outcome")
+                if disposition == "omitted":
+                    del outcome["disposition"]
+                else:
+                    outcome["disposition"] = disposition
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertIsNone(out["next_attempt"])
+                if disposition == "blocked":
+                    self.assertEqual(out["reason"], "blocked_outcome_pending_pause")
+                elif expected == "pause":
+                    self.assertIn("disposition", " ".join(out["evidence"]))
+
+    def test_only_a_successful_correction_requires_a_resulting_head(self):
+        for disposition, value, expected in (
+            ("success", "omitted", "pause"), ("success", None, "pause"), ("success", "  ", "pause"),
+            ("stale", "omitted", "correct_pr"), ("blocked", "omitted", "pause"),
+        ):
+            with self.subTest(disposition=disposition, resulting_head=value):
+                snap = self.correction_snapshot()
+                comments = snap["tickets"][1]["comments"]
+                outcome = next(c for c in comments if c["kind"] == "correction_outcome")
+                outcome["disposition"] = disposition
+                if value == "omitted":
+                    del outcome["resulting_head"]
+                else:
+                    outcome["resulting_head"] = value
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                if disposition == "success":
+                    self.assertIsNone(out["next_attempt"])
+                    self.assertIn("resulting_head", " ".join(out["evidence"]))
+                elif disposition == "blocked":
+                    self.assertEqual(out["reason"], "blocked_outcome_pending_pause")
+
+    def test_correction_requires_at_least_one_known_input_even_if_interrupted(self):
+        for interrupted in (False, True):
+            for pending in (False, True):
+                with self.subTest(interrupted=interrupted, pending=pending):
+                    snap = self.correction_snapshot("b2", pending)
+                    ticket = snap["tickets"][1]
+                    if interrupted:
+                        ticket["comments"] = [c for c in ticket["comments"] if c["kind"] != "correction_outcome"]
+                    for comment in ticket["comments"]:
+                        if comment.get("attempt") == 1:
+                            comment["input_head"] = "" if interrupted else None
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["action"], "cancel_pending_merge" if pending else "pause")
+                    self.assertEqual(out["attempts_used"], 1)
+                    self.assertIsNone(out["next_attempt"])
+                    if not pending:
+                        self.assertIn("input_head", " ".join(out["evidence"]))
+
+    def test_interrupted_correction_requires_movement_on_the_reserved_pr(self):
+        for reserved_pr, pending, expected in (
+            ("#105", False, "merge_pr"), ("#106", False, "pause"),
+            ("#105", True, "wait_for_merge"), ("#106", True, "cancel_pending_merge"),
+        ):
+            with self.subTest(reserved_pr=reserved_pr, pending=pending):
+                snap = self.correction_snapshot("b2", pending)
+                comments = snap["tickets"][1]["comments"]
+                reservation = next(c for c in comments if c["kind"] == "correction_reservation")
+                reservation["pr"] = reserved_pr
+                # A third party cannot confirm the result of this reservation.
+                outcome = next(c for c in comments if c["kind"] == "correction_outcome")
+                outcome.update(author="someone-else", pr=reserved_pr)
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertEqual(out["pr"], "#105")
+                self.assertIsNone(out["next_attempt"])
+
+    def test_correction_conflict_pauses_on_ticket_without_one_identifiable_open_pr(self):
+        for state in ("open", "closed"):
+            with self.subTest(state=state):
+                snap = self.paused_after_one_reservation(1)
+                ticket = snap["tickets"][1]
+                ticket["linked_prs"][0]["state"] = state
+                ticket["linked_prs"].append({
+                    "id": "#102", "state": state, "base": "master", "merged": False, "head": "b2",
+                })
+                outcome = next(c for c in ticket["comments"] if c["kind"] == "correction_outcome")
+                outcome["pr"] = "#102"
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], "pause")
+                self.assertEqual(out["pause_target"], "ticket")
+                self.assertEqual(out["ticket"], "#94")
+                self.assertIsNone(out["pr"])
+                self.assertIsNone(out["head"])
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertIsNone(out["next_attempt"])
+
     def test_interrupted_second_attempt_that_pushed_b3_verifies_b3_keeping_two_attempts(self):
         snap = self.load_fixture("two-corrections-exhausted.json")
         # Remove c-v-b3 so b3 has not been verified yet after restart
@@ -743,6 +1085,121 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
         res = self.run_planner(bad)
         self.assertEqual(res.returncode, 1)
         self.assertIn("error:", res.stderr)
+
+    def test_pending_merge_rechecks_harness_and_recorded_isolation(self):
+        for isolation in (False, None, "absent", "unproven_verdict"):
+            for cancelable in (True, False, None):
+                with self.subTest(isolation=isolation, cancelable=cancelable):
+                    snap = self.load_fixture("pending-merge-reconciliation.json")
+                    ticket = snap["tickets"][1]
+                    pr = ticket["linked_prs"][0]
+                    pr["head"] = pr["ci"]["head"] = "b1"
+                    pr["merge_request"]["cancelable"] = cancelable
+                    if isolation == "unproven_verdict":
+                        del ticket["comments"][1]["verifier_isolated"]
+                    elif isolation == "absent":
+                        del snap["harness"]["verifier_isolation_available"]
+                    else:
+                        snap["harness"]["verifier_isolation_available"] = isolation
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["action"], "cancel_pending_merge" if cancelable else "pause")
+                    self.assertEqual(out["pr"], "#105")
+                    self.assertIsNone(out["next_attempt"])
+                    if not cancelable:
+                        self.assertEqual(out["reason"], "uncancelable_pending_merge")
+                        self.assertTrue(out["unlock_condition"])
+
+    def test_pending_request_requires_a_matching_unresolved_intent_to_infer_ownership(self):
+        for intent_head, resolved, current_head, expected in (
+            ("b0", True, "b1", "pause"),
+            ("b0", False, "b1", "pause"),
+            ("b1", True, "b1", "pause"),
+            ("b1", False, "b1", "cancel_pending_merge"),
+            ("b1", False, "b2", "cancel_pending_merge"),
+        ):
+            with self.subTest(intent=intent_head, resolved=resolved, current=current_head):
+                snap = self.load_fixture("pending-merge-reconciliation.json")
+                snap["harness"]["verifier_isolation_available"] = False
+                ticket = snap["tickets"][1]
+                pr = ticket["linked_prs"][0]
+                pr["head"] = pr["ci"]["head"] = current_head
+                del pr["merge_request"]["attributable"]
+                ticket["comments"][0].update(head=intent_head, resolved=resolved)
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                if expected == "pause":
+                    self.assertEqual(out["reason"], "unattributable_pending_merge")
+                    self.assertTrue(out["unlock_condition"])
+
+    def test_pending_merge_without_a_pr_identifier_pauses_before_wait_or_cancel(self):
+        for isolation in (True, False):
+            with self.subTest(isolation=isolation):
+                snap = self.load_fixture("pending-merge-reconciliation.json")
+                snap["harness"]["verifier_isolation_available"] = isolation
+                ticket = snap["tickets"][1]
+                pr = ticket["linked_prs"][0]
+                pr["head"] = pr["ci"]["head"] = "b1"
+                del pr["id"], pr["merge_request"]["attributable"]
+                for comment in ticket["comments"]:
+                    del comment["pr"]
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], "pause")
+                self.assertEqual(out["pause_target"], "ticket")
+                self.assertTrue(out["unlock_condition"])
+
+    def test_matching_empty_heads_cannot_validate_a_pending_merge(self):
+        snap = self.load_fixture("pending-merge-reconciliation.json")
+        ticket = snap["tickets"][1]
+        pr = ticket["linked_prs"][0]
+        pr["head"] = pr["ci"]["head"] = pr["merge_request"]["expected_head"] = ""
+        for comment in ticket["comments"]:
+            comment["head"] = ""
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["action"], "cancel_pending_merge")
+
+    def test_wait_for_merge_requires_explicit_consistent_head_binding(self):
+        for request_flag, harness_flag, cancelable, expected in (
+            ("absent", "absent", True, "cancel_pending_merge"),
+            ("absent", "absent", False, "pause"),
+            ("absent", None, True, "cancel_pending_merge"),
+            (1, "absent", True, "cancel_pending_merge"),
+            ("true", True, True, "cancel_pending_merge"),
+            (True, False, True, "cancel_pending_merge"),
+            (True, "absent", True, "wait_for_merge"),
+            ("absent", True, True, "wait_for_merge"),
+            (True, True, True, "wait_for_merge"),
+        ):
+            with self.subTest(request=request_flag, harness=harness_flag, cancelable=cancelable):
+                snap = self.load_fixture("pending-merge-reconciliation.json")
+                pr = snap["tickets"][1]["linked_prs"][0]
+                pr["head"] = pr["ci"]["head"] = "b1"
+                request = pr["merge_request"]
+                request["cancelable"] = cancelable
+                if request_flag == "absent":
+                    del request["bound_to_head"]
+                else:
+                    request["bound_to_head"] = request_flag
+                if harness_flag == "absent":
+                    del snap["harness"]["deferred_merge_bound_to_head"]
+                else:
+                    snap["harness"]["deferred_merge_bound_to_head"] = harness_flag
+
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertIsNone(out["next_attempt"])
+                if expected == "cancel_pending_merge":
+                    self.assertEqual(out["reason"], "pending_merge_unbound_head")
+                elif expected == "pause":
+                    self.assertEqual(out["reason"], "uncancelable_pending_merge")
 
     def test_pending_merge_valid_waits_for_merge_and_rejects_wrong_base_or_unverified_link(self):
         snap = self.load_fixture("pending-merge-reconciliation.json")

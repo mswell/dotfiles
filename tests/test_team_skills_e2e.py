@@ -145,7 +145,7 @@ class SimulatedGitHub:
         verdict: str,
         evidence: str,
         *,
-        attributable_to_pr: bool = True,
+        attributable_to_pr: bool | None = None,
         criteria_verified: list[str] | None = None,
     ):
         self.tickets[ticket_id]["comments"].append(
@@ -166,7 +166,7 @@ class SimulatedGitHub:
                 "verdict": verdict,
                 "blocking_notes": False,
                 "verifier_isolated": True,
-                "attributable_to_pr": attributable_to_pr,
+                "attributable_to_open_pr": attributable_to_pr,
                 "evidence": evidence,
             }
         )
@@ -316,6 +316,23 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         proc = self.run_installed("deliver-spec", "scripts/plan_next_action.py", str(snap_path), "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
+
+    def test_external_candidate_failure_pauses_without_reserving_a_correction(self):
+        gh = SimulatedGitHub()
+        gh.open_pr("#201", "#301", "a1")
+        gh.merge_pr("#201", "#301", "base1")
+        gh.open_pr("#202", "#302", "b1")
+        gh.add_pr_verification("#202", "#302", "b1", "PASS", "PR checks passed")
+        gh.add_candidate_spec_verification(
+            "#202", "#302", "b1", "FAIL", "Failure also reproduced on base1", attributable_to_pr=False
+        )
+
+        decision = self.plan_next(gh, "external-candidate-failure.json")
+        self.assertEqual(decision["action"], "pause")
+        self.assertEqual(decision["pause_target"], "pr")
+        self.assertEqual(decision["attempts_used"], 0)
+        self.assertIsNone(decision["next_attempt"])
+        self.assertTrue(decision["unlock_condition"])
 
     def test_full_ab_reports_lifecycle_with_resume_head_change_integration_failure_and_corrected_acceptance(self):
         # 1. prepare-issue: validate parent spec journey map.

@@ -221,7 +221,8 @@ def attributable_comments(snapshot, ticket):
         if comment.get("ticket") != tid:
             continue
         c_pr = comment.get("pr")
-        if c_pr is not None and linked_pr_ids and c_pr not in linked_pr_ids:
+        # An incomplete PR field must not erase an attempt or a ticket pause.
+        if is_nonempty_str(c_pr) and linked_pr_ids and c_pr not in linked_pr_ids:
             continue
         result.append(comment)
 
@@ -245,10 +246,12 @@ def analyze_records(snapshot, ticket):
 
     reservations = {}
     outcomes = {}
+    input_heads = {}
+    correction_prs = {}
     verifications = {}
     delivery_outcomes = {}
     merge_intents = []
-    active_pauses = []
+    pauses = []
     blocked_outcomes = []
     max_attempt = 0
 
@@ -260,8 +263,7 @@ def analyze_records(snapshot, ticket):
             merge_intents.append(c)
 
         elif kind == "pause":
-            if c.get("resolved", False) is not True:
-                active_pauses.append(c)
+            pauses.append(c)
 
         elif kind == "delivery_outcome":
             key = (c.get("pr"), c.get("head"))
@@ -275,47 +277,39 @@ def analyze_records(snapshot, ticket):
             if disp == "blocked" and c.get("resolved", False) is not True:
                 blocked_outcomes.append(c)
 
-        elif kind == "correction_reservation":
+        elif kind in ("correction_reservation", "correction_outcome"):
             attempt = c.get("attempt")
-            if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1 or attempt > MAX_CORRECTION_ATTEMPTS:
-                conflicts.append(
-                    f"Invalid correction_reservation attempt '{attempt}' on ticket {ticket['id']} ({cid})"
-                )
+            if type(attempt) is not int or not 1 <= attempt <= MAX_CORRECTION_ATTEMPTS:
+                conflicts.append(f"Invalid {kind} attempt '{attempt}' on ticket {ticket['id']} ({cid})")
                 continue
             max_attempt = max(max_attempt, attempt)
-            if attempt in reservations:
-                prev = reservations[attempt]
-                if prev.get("input_head") != c.get("input_head") or prev.get("pr") != c.get("pr"):
-                    conflicts.append(
-                        f"Conflicting correction_reservation for attempt {attempt} on ticket {ticket['id']}: "
-                        f"{prev.get('id')} vs {cid}"
-                    )
-            else:
-                reservations[attempt] = c
 
-        elif kind == "correction_outcome":
-            attempt = c.get("attempt")
-            if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1 or attempt > MAX_CORRECTION_ATTEMPTS:
-                conflicts.append(
-                    f"Invalid correction_outcome attempt '{attempt}' on ticket {ticket['id']} ({cid})"
-                )
-                continue
-            max_attempt = max(max_attempt, attempt)
-            if attempt in outcomes:
-                prev = outcomes[attempt]
-                if (
-                    prev.get("disposition") != c.get("disposition")
-                    or prev.get("resulting_head") != c.get("resulting_head")
-                    or prev.get("pr") != c.get("pr")
-                ):
+            # Collect evidence before deduplication. A legacy report may omit the input revision.
+            heads = input_heads.setdefault(attempt, set())
+            if is_nonempty_str(c.get("input_head")):
+                heads.add(c["input_head"])
+            if is_nonempty_str(c.get("pr")):
+                correction_prs.setdefault(attempt, set()).add(c["pr"])
+            else:
+                conflicts.append(f"Missing PR for {kind} on ticket {ticket['id']} ({cid})")
+
+            if kind == "correction_reservation":
+                if attempt not in reservations or not is_nonempty_str(reservations[attempt].get("input_head")):
+                    reservations[attempt] = c
+            else:
+                disp = c.get("disposition")
+                if disp not in ("success", "stale", "blocked"):
+                    conflicts.append(f"Invalid correction_outcome disposition on ticket {ticket['id']} ({cid})")
+                elif disp == "success" and not is_nonempty_str(c.get("resulting_head")):
+                    conflicts.append(f"Missing resulting_head for successful correction on ticket {ticket['id']} ({cid})")
+                prev = outcomes.setdefault(attempt, c)
+                if prev.get("disposition") != disp or prev.get("resulting_head") != c.get("resulting_head"):
                     conflicts.append(
                         f"Conflicting correction_outcome for attempt {attempt} on ticket {ticket['id']}: "
                         f"{prev.get('id')} vs {cid}"
                     )
-            else:
-                outcomes[attempt] = c
-            if c.get("disposition") == "blocked" and c.get("resolved", False) is not True:
-                blocked_outcomes.append(c)
+                if disp == "blocked" and c.get("resolved", False) is not True:
+                    blocked_outcomes.append(c)
 
         elif kind == "verification":
             verdict = c.get("verdict")
@@ -324,7 +318,7 @@ def analyze_records(snapshot, ticket):
                     f"Invalid verification verdict '{verdict}' on ticket {ticket['id']} ({cid})"
                 )
                 continue
-            if c.get("verifier_isolated", True) is not True:
+            if c.get("verifier_isolated") is not True:
                 continue
             key = (c.get("pr"), c.get("head"))
             if key in verifications:
@@ -340,31 +334,60 @@ def analyze_records(snapshot, ticket):
             else:
                 verifications[key] = c
 
-    for attempt, outcome in sorted(outcomes.items()):
+    open_pr_ids = [
+        pr.get("id") for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")
+    ]
+    for attempt, heads in input_heads.items():
         if attempt not in reservations:
             conflicts.append(
                 f"correction_outcome for attempt {attempt} on ticket {ticket['id']} has no matching reservation"
             )
+        elif attempt not in outcomes and open_pr_ids and reservations[attempt].get("pr") not in open_pr_ids:
+            conflicts.append(f"Interrupted attempt {attempt} on ticket {ticket['id']} has no matching open PR")
+        prs = correction_prs.get(attempt, set())
+        if len(prs) > 1:
+            conflicts.append(f"Conflicting PRs for attempt {attempt} on ticket {ticket['id']}: {', '.join(sorted(prs))}")
+        if not heads:
+            conflicts.append(f"Missing input_head for attempt {attempt} on ticket {ticket['id']}")
+        elif len(heads) > 1:
+            conflicts.append(
+                f"Conflicting input_head for attempt {attempt} on ticket {ticket['id']}: {', '.join(sorted(heads))}"
+            )
 
-    for pause in active_pauses:
+    highest_reserved = max(reservations, default=0)
+    for pause in pauses:
         p_attempts = pause.get("attempts_used")
-        if isinstance(p_attempts, int) and not isinstance(p_attempts, bool) and p_attempts < max_attempt:
+        resolved = pause.get("resolved") is True
+        if type(p_attempts) is not int or not 0 <= p_attempts <= MAX_CORRECTION_ATTEMPTS:
+            # Keep the original blocker visible while an unknown count is still under review.
+            if resolved:
+                conflicts.append(f"Pause comment {pause.get('id')} lacks a valid attempts_used count")
+            continue
+        max_attempt = max(max_attempt, p_attempts)
+        # A resolved pause may predate later reservations, but cannot erase a reported attempt.
+        if p_attempts > highest_reserved or (not resolved and p_attempts < highest_reserved):
             conflicts.append(
                 f"Pause comment {pause.get('id')} reports attempts_used={p_attempts} "
-                f"but recorded reservations show {max_attempt}"
+                f"but recorded reservations show {highest_reserved}"
             )
 
     return {
-        "comments": comments,
         "conflicts": sorted(set(conflicts)),
         "reservations": reservations,
         "outcomes": outcomes,
         "verifications": verifications,
         "merge_intents": merge_intents,
-        "active_pauses": active_pauses,
+        "active_pauses": [p for p in pauses if p.get("resolved") is not True],
         "blocked_outcomes": blocked_outcomes,
         "attempts_used": max_attempt,
     }
+
+
+def interrupted_attempt(rec, pr_head):
+    latest = max(rec["reservations"], default=None)
+    if latest is None or latest in rec["outcomes"]:
+        return None
+    return latest if rec["reservations"][latest].get("input_head") == pr_head else None
 
 
 def ticket_unblocked(ticket, completed_ids):
@@ -460,7 +483,7 @@ def extract_transversal_state(snapshot, tickets):
         if verdict not in VALID_VERDICTS:
             conflicts.append(f"Invalid spec_verification verdict '{verdict}' ({c.get('id', '<no-id>')})")
             continue
-        if c.get("verifier_isolated", True) is not True:
+        if c.get("verifier_isolated") is not True:
             continue
         spec_verifications.append(c)
 
@@ -514,6 +537,12 @@ def detect_spec_verification_conflicts(records):
                     )
 
     return sorted(set(conflicts))
+
+
+def candidate_failure_attributable(record):
+    """Accept the legacy simulator key only when all supplied flags explicitly agree."""
+    flags = [record[key] for key in ("attributable_to_open_pr", "attributable_to_pr") if key in record]
+    return bool(flags) and all(value is True for value in flags)
 
 
 def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, transversal, current_base_head):
@@ -571,7 +600,8 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
         eval_rev = c.get("evaluated_revision")
         rec_base = c.get("base_head")
         base_stale = rec_base != current_base_head
-        if eval_rev != pr_head or base_stale:
+        head_conflict = "head" in c and c["head"] != eval_rev
+        if eval_rev != pr_head or head_conflict or base_stale:
             had_stale = True
             continue
         fresh_records.append(c)
@@ -671,7 +701,7 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
 
     fail_records = [c for c in fresh_records if c.get("verdict") == "FAIL"]
     if fail_records:
-        non_attributable = [c for c in fail_records if c.get("attributable_to_open_pr", True) is False]
+        non_attributable = [c for c in fail_records if not candidate_failure_attributable(c)]
         chosen = non_attributable[-1] if non_attributable else fail_records[-1]
         repro = chosen.get("reproduction")
         evidence = [f"Isolated candidate verify-spec on {pr_id}@{pr_head} returned FAIL"]
@@ -680,6 +710,7 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
         if repro:
             evidence.append(f"Reproduction: {repro}")
         if non_attributable:
+            evidence.append(f"Record {chosen.get('id')} does not establish attribution to the open PR")
             return build_decision(
                 snapshot,
                 "pause",
@@ -690,7 +721,7 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
                 attempts_used=rec["attempts_used"],
                 evidence=evidence,
                 unlock_condition=chosen.get("unlock_condition")
-                or f"Investigate transversal failure not attributable to {pr_id}@{pr_head} before resuming.",
+                or f"Resolve the failure or confirm its attribution to {pr_id}@{pr_head} before resuming.",
                 pause_target="pr",
                 journeys=affected_ids,
                 reproduction=repro,
@@ -770,7 +801,7 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
     return None
 
 
-def evaluate_final_base_acceptance(snapshot, transversal, current_base_head, harness, ticket_count):
+def evaluate_final_base_acceptance(snapshot, transversal, current_base_head, isolation_available, ticket_count):
     """Evaluate post-integration final_base verify-spec gate after all tickets are merged and synced."""
     target_base = snapshot["target_base"]
     all_journey_ids = sorted([j["id"] for j in transversal["journeys"]], key=natural_key)
@@ -823,14 +854,14 @@ def evaluate_final_base_acceptance(snapshot, transversal, current_base_head, har
             prohibited_actions=POST_MERGE_PROHIBITED_ACTIONS,
         )
 
-    if harness.get("verifier_isolation_available", True) is False:
+    if not isolation_available:
         return build_decision(
             snapshot,
             "pause",
             "final_base_verifier_isolation_unavailable",
             head=current_base_head,
             evidence=[
-                f"Harness cannot launch an isolated verify-spec session for final_base@{current_base_head}; spec acceptance remains pending"
+                f"Harness has not confirmed isolation for verify-spec on final_base@{current_base_head}"
             ],
             unlock_condition=f"Run verify-spec in an isolated session against final_base@{current_base_head} before declaring acceptance.",
             integration_status="tickets_integrated",
@@ -1011,8 +1042,10 @@ def evaluate_final_base_acceptance(snapshot, transversal, current_base_head, har
 
 def plan_next_action(snapshot):
     target_base = snapshot["target_base"]
-    harness = snapshot.get("harness") or {}
+    harness = snapshot.get("harness") if isinstance(snapshot.get("harness"), dict) else {}
+    isolation_available = harness.get("verifier_isolation_available") is True
     local_state = snapshot.get("local_state") or {}
+    base_synced = local_state.get("base_synced_to_remote", True) is not False
 
     tickets = sorted(snapshot.get("tickets", []), key=lambda t: natural_key(t["id"]))
     tickets_by_id = {t["id"]: t for t in tickets}
@@ -1054,9 +1087,27 @@ def plan_next_action(snapshot):
                 continue
             pr_id = pr.get("id")
             pr_head = pr.get("head")
+            if not is_nonempty_str(pr_id):
+                return build_decision(
+                    snapshot,
+                    "pause",
+                    "ambiguous_pr_link",
+                    ticket=tid,
+                    head=pr_head,
+                    attempts_used=rec["attempts_used"],
+                    evidence=[f"Pending merge on ticket {tid} is missing its PR identifier"],
+                    unlock_condition=f"Identify the PR with the pending request on ticket {tid} before resuming.",
+                )
             expected_head = mr.get("expected_head")
+            # Match the request's head, which can differ from the current PR after a push.
             matching_intents = sorted(
-                [mi for mi in rec["merge_intents"] if mi.get("pr") == pr_id],
+                [
+                    mi for mi in rec["merge_intents"]
+                    if mi.get("pr") == pr_id
+                    and mi.get("resolved", False) is False
+                    and is_nonempty_str(mi.get("head"))
+                    and (expected_head is None or mi["head"] == expected_head)
+                ],
                 key=lambda c: (
                     str(c.get("created_at") or ""),
                     natural_key(c.get("id") or ""),
@@ -1065,12 +1116,7 @@ def plan_next_action(snapshot):
             if expected_head is None and matching_intents:
                 expected_head = matching_intents[-1].get("head")
 
-            if mr.get("attributable") is False:
-                attributable = False
-            elif mr.get("attributable") is True or bool(matching_intents):
-                attributable = True
-            else:
-                attributable = False
+            attributable = mr.get("attributable", bool(matching_intents)) is True
 
             unblocked = ticket.get("state") == "open" and ticket_unblocked(ticket, completed_ids)
             pr_valid_for_base = (
@@ -1091,8 +1137,13 @@ def plan_next_action(snapshot):
             candidate_ok = candidate_gate is None
             ci = pr.get("ci") or {}
             ci_green_current = ci.get("head") == pr_head and ci.get("status") == "green"
-            bound_to_head = mr.get("bound_to_head", True) is not False and harness.get("deferred_merge_bound_to_head", True) is not False
-            head_matches = expected_head is not None and expected_head == pr_head
+            binding_flags = [
+                source[key]
+                for source, key in ((mr, "bound_to_head"), (harness, "deferred_merge_bound_to_head"))
+                if key in source
+            ]
+            bound_to_head = bool(binding_flags) and all(value is True for value in binding_flags)
+            head_matches = is_nonempty_str(expected_head) and expected_head == pr_head
 
             if (
                 attributable
@@ -1102,8 +1153,11 @@ def plan_next_action(snapshot):
                 and not rec["active_pauses"]
                 and not rec["blocked_outcomes"]
                 and not rec["conflicts"]
+                and interrupted_attempt(rec, pr_head) is None
+                and base_synced
                 and head_matches
                 and bound_to_head
+                and isolation_available
                 and verified_ok
                 and candidate_ok
                 and ci_green_current
@@ -1136,7 +1190,7 @@ def plan_next_action(snapshot):
                     unlock_condition=f"Reconcile or cancel the pending merge request on {pr_id} in GitHub before resuming.",
                 )
 
-            if mr.get("cancelable", True) is False:
+            if mr.get("cancelable") is not True:
                 return build_decision(
                     snapshot,
                     "pause",
@@ -1151,7 +1205,10 @@ def plan_next_action(snapshot):
                     unlock_condition=f"Manually cancel or resolve the pending merge request on {pr_id} before resuming.",
                 )
 
-            if not head_matches:
+            if not is_nonempty_str(expected_head) or not is_nonempty_str(pr_head):
+                reason = "pending_merge_head_unknown"
+                detail = f"Pending merge on {pr_id} lacks a confirmed request or PR head"
+            elif not head_matches:
                 reason = "pending_merge_stale_head"
                 detail = f"PR {pr_id} head moved from merge-intent head {expected_head} to {pr_head}"
             elif not unblocked:
@@ -1160,6 +1217,9 @@ def plan_next_action(snapshot):
             elif not bound_to_head:
                 reason = "pending_merge_unbound_head"
                 detail = f"Pending deferred merge on {pr_id} is not guaranteed to stay bound to verified head {pr_head}"
+            elif not isolation_available:
+                reason = "verifier_isolation_unavailable"
+                detail = f"Harness has not confirmed isolation for pending merge on {pr_id}@{pr_head}"
             else:
                 reason = "pending_merge_reconciliation"
                 detail = f"Pending merge request on {pr_id} requires cancellation before reconciliation"
@@ -1191,13 +1251,21 @@ def plan_next_action(snapshot):
                 evidence=[f"Orchestration records for ticket {tid} could not be read reliably"],
                 unlock_condition=f"Restore read access to GitHub comments on ticket {tid} and its linked PRs.",
             )
+        open_prs_for_ticket = sorted(
+            [pr for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")],
+            key=lambda p: natural_key(p.get("id") or ""),
+        )
+        target = open_prs_for_ticket[0] if len(open_prs_for_ticket) == 1 else {}
+        if not is_nonempty_str(target.get("id")) or target.get("link_verified") is False:
+            target = {}
         if rec["conflicts"]:
             return build_decision(
                 snapshot,
                 "pause",
                 "conflicting_orchestration_records",
                 ticket=tid,
-                pr=rec["comments"][0].get("pr") if rec["comments"] else None,
+                pr=target.get("id"),
+                head=target.get("head"),
                 attempts_used=rec["attempts_used"],
                 evidence=rec["conflicts"],
                 unlock_condition=f"Reconcile conflicting orchestration records on ticket {tid} before resuming.",
@@ -1214,8 +1282,8 @@ def plan_next_action(snapshot):
                 "pause",
                 "attributable_pause_active",
                 ticket=tid,
-                pr=pause.get("pr"),
-                head=pause.get("head"),
+                pr=target.get("id"),
+                head=target.get("head"),
                 attempts_used=rec["attempts_used"],
                 evidence=evidence,
                 unlock_condition=pause.get("unlock_condition")
@@ -1233,17 +1301,13 @@ def plan_next_action(snapshot):
                 "pause",
                 "blocked_outcome_pending_pause",
                 ticket=tid,
-                pr=blocked.get("pr"),
-                head=blocked.get("head") or blocked.get("input_head"),
+                pr=target.get("id"),
+                head=target.get("head"),
                 attempts_used=rec["attempts_used"],
                 evidence=evidence,
                 unlock_condition=blocked.get("unlock_condition")
                 or f"Resolve the blocked delivery outcome on ticket {tid} before resuming.",
             )
-        open_prs_for_ticket = sorted(
-            [pr for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")],
-            key=lambda p: natural_key(p.get("id") or ""),
-        )
         unresolved_merge_intents = [
             mi for mi in rec["merge_intents"] if mi.get("resolved", False) is not True
         ]
@@ -1354,7 +1418,7 @@ def plan_next_action(snapshot):
             ],
         )
 
-    if local_state.get("base_synced_to_remote", True) is False:
+    if not base_synced:
         return build_decision(
             snapshot,
             "sync_base",
@@ -1379,7 +1443,7 @@ def plan_next_action(snapshot):
             )
         if transversal["journeys"]:
             return evaluate_final_base_acceptance(
-                snapshot, transversal, current_base_head, harness, len(tickets)
+                snapshot, transversal, current_base_head, isolation_available, len(tickets)
             )
         return build_decision(
             snapshot,
@@ -1569,29 +1633,28 @@ def plan_next_action(snapshot):
         )
 
     # Interrupted attempt without delivery result on unchanged head.
-    if rec["reservations"]:
-        latest_attempt = max(rec["reservations"].keys())
+    latest_attempt = interrupted_attempt(rec, pr_head)
+    if latest_attempt is not None:
         latest_res = rec["reservations"][latest_attempt]
-        if latest_attempt not in rec["outcomes"] and pr_head == latest_res.get("input_head"):
-            return build_decision(
-                snapshot,
-                "pause",
-                "interrupted_attempt_without_result",
-                ticket=tid,
-                pr=pr_id,
-                head=pr_head,
-                attempts_used=rec["attempts_used"],
-                evidence=[
-                    f"Correction attempt {latest_attempt} ({latest_res.get('id')}) reserved on {pr_id}@{pr_head} "
-                    f"has no confirmed outcome and head is unchanged"
-                ],
-                unlock_condition=(
-                    f"Reconcile interrupted correction attempt {latest_attempt} on {pr_id}@{pr_head} "
-                    f"(record outcome or push a new head) before resuming."
-                ),
-            )
+        return build_decision(
+            snapshot,
+            "pause",
+            "interrupted_attempt_without_result",
+            ticket=tid,
+            pr=pr_id,
+            head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=[
+                f"Correction attempt {latest_attempt} ({latest_res.get('id')}) reserved on {pr_id}@{pr_head} "
+                f"has no confirmed outcome and head is unchanged"
+            ],
+            unlock_condition=(
+                f"Reconcile interrupted correction attempt {latest_attempt} on {pr_id}@{pr_head} "
+                f"(record outcome or push a new head) before resuming."
+            ),
+        )
 
-    if harness.get("verifier_isolation_available", True) is False:
+    if not isolation_available:
         return build_decision(
             snapshot,
             "pause",
@@ -1601,7 +1664,7 @@ def plan_next_action(snapshot):
             head=pr_head,
             attempts_used=rec["attempts_used"],
             evidence=[
-                f"Harness cannot launch an isolated verify-pr session for {pr_id}@{pr_head}; auto-merge blocked"
+                f"Harness has not confirmed isolation for verify-pr on {pr_id}@{pr_head}"
             ],
             unlock_condition=f"Complete isolated verification or human review for {pr_id}@{pr_head}.",
         )
