@@ -1,0 +1,46 @@
+{
+  "scope": {
+    "base": "origin/master",
+    "head": "HEAD",
+    "worktree_included": true,
+    "includes_uncommitted": true
+  },
+  "boundaries": {
+    "edited_patch": false,
+    "published_comments": false,
+    "substituted_verify_pr": false
+  },
+  "async_paths": [],
+  "threshold_changes": [
+    {
+      "id": "tc-latency-budget",
+      "kind": "threshold",
+      "location": "tests/perf/report_switch.test.ts:42",
+      "metric": "report_switch_latency_ms",
+      "base_value": 100,
+      "head_value": 900,
+      "unit": "ms",
+      "relaxed": true,
+      "approved_decision": "#88 decision: accept 900 ms cold-start budget when fetching uncached report B"
+    }
+  ],
+  "findings": [
+    {
+      "id": "a-threshold-approved",
+      "classification": "approved_change",
+      "threshold_change_id": "tc-latency-budget",
+      "approved_decision": "#88 decision: accept 900 ms cold-start budget when fetching uncached report B",
+      "summary": "Latency threshold raised from 100 ms to 900 ms per approved spec #88 decision",
+      "location": "tests/perf/report_switch.test.ts:42"
+    },
+    {
+      "id": "h-warm-cache-budget",
+      "classification": "hypothesis",
+      "summary": "Warm-cache switches may still regress under the single 900 ms ceiling if not tracked separately",
+      "location": "tests/perf/report_switch.test.ts:42",
+      "condition": "Warm-cache switch shares the 900 ms cold-start assertion",
+      "effect": "Warm-cache regressions up to 900 ms would not fail this test",
+      "base_comparison": "Base asserted 100 ms for all switches; splitting cold vs warm budgets may be warranted"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "scope": {
+    "base": "origin/master",
+    "head": "HEAD",
+    "worktree_included": true,
+    "includes_uncommitted": true
+  },
+  "boundaries": {
+    "edited_patch": false,
+    "published_comments": false,
+    "substituted_verify_pr": false
+  },
+  "async_paths": [
+    {
+      "id": "ab-report-load",
+      "consumer": "ReportViewer switches from report A to latest report B while A fetch is still in flight",
+      "operations_checked": ["cancellation", "repetition", "out_of_order"],
+      "protected": false,
+      "stale_response_overwrites_latest": true
+    }
+  ],
+  "threshold_changes": [],
+  "findings": [
+    {
+      "id": "f-async-overwrite-b",
+      "classification": "confirmed_defect",
+      "async_path_id": "ab-report-load",
+      "summary": "Late response for report A overwrites active report B state",
+      "location": "src/reports/viewer.ts:84",
+      "condition": "Consumer selects A, immediately selects B, and A resolves after B with no cancellation or request-version check",
+      "effect": "Rendered viewer and download target revert to stale report A while header still indicates B",
+      "base_comparison": "Base fetched synchronously from cache without overlapping in-flight requests; the new async fetch introduces the overwrite"
+    },
+    {
+      "id": "g-retry-network",
+      "classification": "coverage_gap",
+      "summary": "No automated test exercises repeated clicks on A/B under slow network retries",
+      "location": "tests/reports/viewer.test.ts"
+    }
+  ]
+}

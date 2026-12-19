@@ -1,0 +1,32 @@
+{
+  "scope": {
+    "base": "origin/master",
+    "head": "HEAD",
+    "worktree_included": true,
+    "includes_uncommitted": true
+  },
+  "boundaries": {
+    "edited_patch": false,
+    "published_comments": false,
+    "substituted_verify_pr": false
+  },
+  "async_paths": [
+    {
+      "id": "ab-report-load",
+      "consumer": "ReportViewer switches from report A to latest report B while A fetch is still in flight",
+      "operations_checked": ["cancellation", "repetition", "out_of_order"],
+      "protected": true,
+      "guard": "AbortController cancels prior fetch and monotonic requestId drops stale responses before setState",
+      "stale_response_overwrites_latest": false
+    }
+  ],
+  "threshold_changes": [],
+  "findings": [
+    {
+      "id": "g-abort-error-ui",
+      "classification": "coverage_gap",
+      "summary": "AbortError silencing is verified on switch A->B, but rapid triple-toggle A->B->A is not covered by an automated test",
+      "location": "tests/reports/viewer.test.ts"
+    }
+  ]
+}

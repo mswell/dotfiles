@@ -1,0 +1,39 @@
+{
+  "scope": {
+    "base": "origin/master",
+    "head": "HEAD",
+    "worktree_included": true,
+    "includes_uncommitted": true
+  },
+  "boundaries": {
+    "edited_patch": false,
+    "published_comments": false,
+    "substituted_verify_pr": false
+  },
+  "async_paths": [],
+  "threshold_changes": [
+    {
+      "id": "tc-latency-budget",
+      "kind": "threshold",
+      "location": "tests/perf/report_switch.test.ts:42",
+      "metric": "report_switch_latency_ms",
+      "base_value": 100,
+      "head_value": 900,
+      "unit": "ms",
+      "relaxed": true,
+      "approved_decision": null
+    }
+  ],
+  "findings": [
+    {
+      "id": "f-threshold-relaxed",
+      "classification": "confirmed_defect",
+      "threshold_change_id": "tc-latency-budget",
+      "summary": "Unapproved latency threshold relaxation from 100 ms to 900 ms hides A/B report switch regression",
+      "location": "tests/perf/report_switch.test.ts:42",
+      "condition": "Patch raises report_switch_latency_ms threshold from 100 ms to 900 ms without a recorded decision",
+      "effect": "A 9x latency regression in report switching passes CI silently",
+      "base_comparison": "Base enforced a 100 ms budget; the patch loosens the assertion instead of keeping the switch within budget"
+    }
+  ]
+}
