@@ -40,7 +40,8 @@ Alterar o mesmo arquivo pode indicar risco de conflito. A sugestão de empilhar 
 
 Depois dos testes do autor, a `deliver-issue` chama `/team-code-review` em um subagente com contexto novo.
 O revisor recebe a issue, a base e o worktree da entrega e inclui no diff as mudanças relevantes ainda sem commit.
-Os achados voltam à sessão de entrega, que verifica as conclusões, corrige o que estiver no escopo e roda novamente os testes afetados antes de devolver a entrega ou publicar o PR.
+Quando houver trabalho assíncrono, o revisor segue cancelamento, repetição e conclusão fora de ordem desde o consumidor (sem gerar falso positivo em variantes protegidas) e confere se fixtures, testes ou limiares foram relaxados para esconder falhas, distinguindo mudança aprovada, defeito comprovado, hipótese e lacuna de cobertura (validável com `.agents/skills/team-code-review/scripts/check_review_findings.py`).
+O revisor devolve os achados à sessão de entrega sem editar o patch, publicar comentários ou substituir o aceite independente de `verify-pr`; a sessão de entrega verifica as conclusões, corrige o que estiver no escopo e roda novamente os testes afetados antes de devolver a entrega ou publicar o PR.
 Você também pode chamar `/team-code-review` separadamente para revisar um diff, uma branch ou um PR. [Skill de revisão do time](../../.agents/skills/team-code-review/SKILL.md)
 
 Em `verify-pr`, outra sessão recebe a issue e o PR, compara o mesmo cenário na base comum e no head e relata o esperado e o observado.
