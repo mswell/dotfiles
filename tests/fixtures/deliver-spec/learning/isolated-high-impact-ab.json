@@ -1,0 +1,34 @@
+{
+  "spec": "#88",
+  "run_state": "completed",
+  "orchestration_identities": ["deliver-spec-bot"],
+  "invocation": {
+    "partial_reflection_requested": false,
+    "apply_proposals_authorized": false
+  },
+  "environment": {
+    "installed_plugins": []
+  },
+  "entries": [
+    {
+      "id": "e-high-1",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#96",
+      "pr": "#107",
+      "base": "c39845c",
+      "revision": "rev-final-bad",
+      "stage": "spec_verification",
+      "verdict": "FAIL",
+      "failure_class": "cross_ticket_ab_report_mismatch_on_final_base",
+      "impact": "high",
+      "scope": "local_project",
+      "target_artifact": ".agents/skills/verify-spec/scripts/verify_spec_journeys.py",
+      "preventable_by": ["verifier"],
+      "evidence": "Individual PR unit tests passed, but integrated final_base verification downloaded report B after selecting and reloading report A",
+      "failing_example": "Integrated client with green per-PR unit tests selects report A, reloads, downloads -> receives report B bytes",
+      "valid_control": "Integrated client selects report A, reloads, downloads -> receives report A bytes; switches to B -> receives report B bytes",
+      "proof_of_guard": "Run verify_spec_journeys.py on buggy_always_b (must report FAIL) and correct variant (must report PASS)"
+    }
+  ]
+}

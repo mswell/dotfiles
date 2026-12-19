@@ -1,0 +1,62 @@
+{
+  "spec": "#88",
+  "run_state": "completed",
+  "orchestration_identities": ["deliver-spec-bot"],
+  "invocation": {
+    "partial_reflection_requested": false,
+    "apply_proposals_authorized": false
+  },
+  "environment": {
+    "installed_plugins": []
+  },
+  "entries": [
+    {
+      "id": "e-missing-class",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#93",
+      "revision": "rev-1",
+      "stage": "verification",
+      "verdict": "FAIL",
+      "impact": "high",
+      "evidence": "Something failed during run without classified root cause"
+    },
+    {
+      "id": "e-missing-evidence",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#93",
+      "revision": "rev-2",
+      "stage": "verification",
+      "verdict": "FAIL",
+      "failure_class": "unverified_claim",
+      "impact": "high",
+      "evidence": ""
+    },
+    {
+      "id": "e-inconclusive-only",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#94",
+      "revision": "rev-3",
+      "stage": "verification",
+      "verdict": "INCONCLUSIVE",
+      "failure_class": "missing_external_reference",
+      "impact": "medium",
+      "evidence": "Reference fixture unavailable in offline check",
+      "gaps": ["missing_reference_inventory"]
+    },
+    {
+      "id": "e-low-isolated",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#94",
+      "revision": "rev-4",
+      "stage": "delivery_review",
+      "verdict": "PASS+NOTES",
+      "failure_class": "minor_formatting_nit",
+      "impact": "low",
+      "evidence": "Single non-blocking formatting suggestion on one line"
+    }
+  ]
+}
