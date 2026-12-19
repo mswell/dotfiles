@@ -5,7 +5,8 @@ Use `.agents/skills/deliver-spec/scripts/plan_next_action.py` together with `.ag
 - **Pre-integration candidate journey (`candidate-ab-journey.json`)**: Ticket `#89` (selection persistence) is merged; ticket `#94` has open PR `#105@b1` completing `J-AB-REPORT` with `verify-pr` green.
   - Expect `verify_spec_candidate` for `J-AB-REPORT` without repeating `verify-pr` or re-delivering `#94`.
   - On `FAIL` attributable to `#105@b1` (fixed-B download defect), expect `correct_pr` using the existing 2-attempt budget (pausing at 2/2).
-  - On `INCONCLUSIVE` (missing reference A/B), missing verifier isolation, or failure not attributable to `#105`, expect `pause` on the PR with `attempts_used: 0`.
+  - On `INCONCLUSIVE` (missing reference A/B), unconfirmed harness isolation or a failure without explicit, consistent attribution to `#105`, expect `pause` on the PR with `attempts_used: 0`.
+  - With an isolated harness but no `verifier_isolated: true` on the current PR or candidate verdict, expect `verify_pr` or `verify_spec_candidate` respectively.
   - On base movement (`base1` -> `base2`), expect prior candidate evidence invalidated (`verify_spec_candidate`).
   - On `PASS` + green CI, expect `merge_pr`.
 - **Post-integration final base (`final-base-ab-failure.json`)**: All tickets (`#89`, `#94`) are closed and merged to `master`, cleanup is done, and base is synced at `base2`.

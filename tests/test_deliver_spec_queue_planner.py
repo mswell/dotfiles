@@ -528,6 +528,70 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
         self.assertEqual(out["reason"], "correction_attempts_exhausted")
         self.assertTrue(out["unlock_condition"])
 
+    def paused_after_one_reservation(self, attempts_used, resolved=True):
+        snap = self.load_fixture("two-corrections-exhausted.json")
+        ticket = snap["tickets"][1]
+        ticket["comments"] = [c for c in ticket["comments"] if c["id"] != "c-res-2"]
+        ticket["comments"].append({
+            "id": "pause-b3",
+            "kind": "pause",
+            "author": snap["orchestrator_identity"],
+            "spec": snap["spec"],
+            "ticket": ticket["id"],
+            "pr": "#105",
+            "head": "b3",
+            "attempts_used": attempts_used,
+            "resolved": resolved,
+        })
+        return snap
+
+    def test_pause_preserves_the_highest_attempt_until_reservations_are_reconciled(self):
+        for resolved in (True, False):
+            for reservations in (0, 1):
+                with self.subTest(resolved=resolved, reservations=reservations):
+                    snap = self.paused_after_one_reservation(2, resolved)
+                    ticket = snap["tickets"][1]
+                    if not reservations:
+                        ticket["comments"] = [
+                            c for c in ticket["comments"] if c["id"] not in ("c-res-1", "c-out-1")
+                        ]
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["action"], "pause")
+                    self.assertEqual(out["reason"], "conflicting_orchestration_records")
+                    self.assertEqual(out["attempts_used"], 2)
+                    self.assertIsNone(out["next_attempt"])
+                    self.assertIn("pause-b3", " ".join(out["evidence"]))
+                    self.assertTrue(out["unlock_condition"])
+
+    def test_resolved_pause_with_an_unknown_or_invalid_count_requires_reconciliation(self):
+        for value in (None, True, -1, 3, "2", "unknown", "absent"):
+            with self.subTest(attempts_used=value):
+                snap = self.paused_after_one_reservation(value)
+                if value == "absent":
+                    del snap["tickets"][1]["comments"][-1]["attempts_used"]
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], "pause")
+                self.assertEqual(out["reason"], "conflicting_orchestration_records")
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertIsNone(out["next_attempt"])
+
+    def test_resolved_pause_does_not_reset_or_block_later_reservations(self):
+        for count in (0, 1):
+            with self.subTest(count=count):
+                snap = self.paused_after_one_reservation(count)
+                if count == 0:
+                    snap["tickets"][1]["comments"][-1]["head"] = "b1"
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], "correct_pr")
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertEqual(out["next_attempt"], 2)
+
     def test_interrupted_second_attempt_that_pushed_b3_verifies_b3_keeping_two_attempts(self):
         snap = self.load_fixture("two-corrections-exhausted.json")
         # Remove c-v-b3 so b3 has not been verified yet after restart
@@ -743,6 +807,31 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
         res = self.run_planner(bad)
         self.assertEqual(res.returncode, 1)
         self.assertIn("error:", res.stderr)
+
+    def test_pending_merge_rechecks_harness_and_recorded_isolation(self):
+        for isolation in (False, None, "absent", "unproven_verdict"):
+            for cancelable in (True, False, None):
+                with self.subTest(isolation=isolation, cancelable=cancelable):
+                    snap = self.load_fixture("pending-merge-reconciliation.json")
+                    ticket = snap["tickets"][1]
+                    pr = ticket["linked_prs"][0]
+                    pr["head"] = pr["ci"]["head"] = "b1"
+                    pr["merge_request"]["cancelable"] = cancelable
+                    if isolation == "unproven_verdict":
+                        del ticket["comments"][1]["verifier_isolated"]
+                    elif isolation == "absent":
+                        del snap["harness"]["verifier_isolation_available"]
+                    else:
+                        snap["harness"]["verifier_isolation_available"] = isolation
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["action"], "cancel_pending_merge" if cancelable else "pause")
+                    self.assertEqual(out["pr"], "#105")
+                    self.assertIsNone(out["next_attempt"])
+                    if not cancelable:
+                        self.assertEqual(out["reason"], "uncancelable_pending_merge")
+                        self.assertTrue(out["unlock_condition"])
 
     def test_pending_merge_valid_waits_for_merge_and_rejects_wrong_base_or_unverified_link(self):
         snap = self.load_fixture("pending-merge-reconciliation.json")

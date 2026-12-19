@@ -45,6 +45,27 @@ To compute the mechanical next queue decision reproducibly without adding a sepa
 - **Output decision**: `mode` (`read_only`), `live_recheck_required` (`true`), proposed `action` (`cancel_pending_merge`, `wait_for_merge`, `pause`, `sync_and_cleanup`, `sync_base`, `deliver_ticket`, `verify_pr`, `verify_spec_candidate`, `wait_for_ci`, `correct_pr`, `merge_pr`, `verify_spec_final_base`, or `complete_spec`), `ticket`, `pr`, `head`, `attempts_used`, `next_attempt`, `integration_status`, `acceptance_status`, `pause_target`, `reflection_action`, `journeys`, `reproduction`, `prohibited_actions`, `reason`, `evidence`, and `unlock_condition` when applicable.
 - The planner makes no network calls, writes no state, triggers no merges, and cleans no files; always re-read live GitHub state before executing any side effect.
 
+### Evidence required on resume
+
+For each `verification` or `spec_verification` record, only the JSON boolean `verifier_isolated: true` establishes isolation.
+Keep older records without that proof as history and request a fresh check for the PR, candidate or final base when no valid verdict covers the revision.
+Require `harness.verifier_isolation_available: true` before proceeding with these checks, merge or integrated acceptance.
+If that capability is unconfirmed, pause even when an earlier verdict passed.
+Recheck the same conditions before recommending `wait_for_merge`.
+For an unsafe pending request, recommend `cancel_pending_merge` only if it belongs to this loop and `merge_request.cancelable` is explicitly true.
+Otherwise pause for manual reconciliation.
+
+For a candidate `FAIL`, record `attributable_to_open_pr` as a boolean.
+The planner also reads the legacy simulator field `attributable_to_pr`.
+Every current candidate failure must have at least one of these fields and all supplied values must be `true` to propose a correction.
+Any missing, negative, inconsistent or uncertain attribution pauses the PR without reserving an attempt.
+
+Record `attempts_used` on ticket and PR pauses as an integer from 0 to 2, or `null` when unknown.
+The planner reports the highest valid count across attributable reservations, outcomes and pauses for the ticket, even after a pause is resolved.
+An active pause still blocks work.
+Reconcile unknown or invalid counts, active counts that differ from reservations and any count above the highest reservation before resuming.
+An older resolved pause with a lower count preserves later reservations.
+
 ## Deliver in a fresh session
 
 Launch a fresh child session using the current harness's delegation mechanism to run `deliver-issue`.

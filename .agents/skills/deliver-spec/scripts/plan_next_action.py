@@ -248,7 +248,7 @@ def analyze_records(snapshot, ticket):
     verifications = {}
     delivery_outcomes = {}
     merge_intents = []
-    active_pauses = []
+    pauses = []
     blocked_outcomes = []
     max_attempt = 0
 
@@ -260,8 +260,7 @@ def analyze_records(snapshot, ticket):
             merge_intents.append(c)
 
         elif kind == "pause":
-            if c.get("resolved", False) is not True:
-                active_pauses.append(c)
+            pauses.append(c)
 
         elif kind == "delivery_outcome":
             key = (c.get("pr"), c.get("head"))
@@ -324,7 +323,7 @@ def analyze_records(snapshot, ticket):
                     f"Invalid verification verdict '{verdict}' on ticket {ticket['id']} ({cid})"
                 )
                 continue
-            if c.get("verifier_isolated", True) is not True:
+            if c.get("verifier_isolated") is not True:
                 continue
             key = (c.get("pr"), c.get("head"))
             if key in verifications:
@@ -346,12 +345,21 @@ def analyze_records(snapshot, ticket):
                 f"correction_outcome for attempt {attempt} on ticket {ticket['id']} has no matching reservation"
             )
 
-    for pause in active_pauses:
+    highest_reserved = max(reservations, default=0)
+    for pause in pauses:
         p_attempts = pause.get("attempts_used")
-        if isinstance(p_attempts, int) and not isinstance(p_attempts, bool) and p_attempts < max_attempt:
+        resolved = pause.get("resolved") is True
+        if type(p_attempts) is not int or not 0 <= p_attempts <= MAX_CORRECTION_ATTEMPTS:
+            # Keep the original blocker visible while an unknown count is still under review.
+            if resolved:
+                conflicts.append(f"Pause comment {pause.get('id')} lacks a valid attempts_used count")
+            continue
+        max_attempt = max(max_attempt, p_attempts)
+        # A resolved pause may predate later reservations, but cannot erase a reported attempt.
+        if p_attempts > highest_reserved or (not resolved and p_attempts < highest_reserved):
             conflicts.append(
                 f"Pause comment {pause.get('id')} reports attempts_used={p_attempts} "
-                f"but recorded reservations show {max_attempt}"
+                f"but recorded reservations show {highest_reserved}"
             )
 
     return {
@@ -361,7 +369,7 @@ def analyze_records(snapshot, ticket):
         "outcomes": outcomes,
         "verifications": verifications,
         "merge_intents": merge_intents,
-        "active_pauses": active_pauses,
+        "active_pauses": [p for p in pauses if p.get("resolved") is not True],
         "blocked_outcomes": blocked_outcomes,
         "attempts_used": max_attempt,
     }
@@ -460,7 +468,7 @@ def extract_transversal_state(snapshot, tickets):
         if verdict not in VALID_VERDICTS:
             conflicts.append(f"Invalid spec_verification verdict '{verdict}' ({c.get('id', '<no-id>')})")
             continue
-        if c.get("verifier_isolated", True) is not True:
+        if c.get("verifier_isolated") is not True:
             continue
         spec_verifications.append(c)
 
@@ -514,6 +522,12 @@ def detect_spec_verification_conflicts(records):
                     )
 
     return sorted(set(conflicts))
+
+
+def candidate_failure_attributable(record):
+    """Accept the legacy simulator key only when all supplied flags explicitly agree."""
+    flags = [record[key] for key in ("attributable_to_open_pr", "attributable_to_pr") if key in record]
+    return bool(flags) and all(value is True for value in flags)
 
 
 def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, transversal, current_base_head):
@@ -671,7 +685,7 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
 
     fail_records = [c for c in fresh_records if c.get("verdict") == "FAIL"]
     if fail_records:
-        non_attributable = [c for c in fail_records if c.get("attributable_to_open_pr", True) is False]
+        non_attributable = [c for c in fail_records if not candidate_failure_attributable(c)]
         chosen = non_attributable[-1] if non_attributable else fail_records[-1]
         repro = chosen.get("reproduction")
         evidence = [f"Isolated candidate verify-spec on {pr_id}@{pr_head} returned FAIL"]
@@ -680,6 +694,7 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
         if repro:
             evidence.append(f"Reproduction: {repro}")
         if non_attributable:
+            evidence.append(f"Record {chosen.get('id')} does not establish attribution to the open PR")
             return build_decision(
                 snapshot,
                 "pause",
@@ -690,7 +705,7 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
                 attempts_used=rec["attempts_used"],
                 evidence=evidence,
                 unlock_condition=chosen.get("unlock_condition")
-                or f"Investigate transversal failure not attributable to {pr_id}@{pr_head} before resuming.",
+                or f"Resolve the failure or confirm its attribution to {pr_id}@{pr_head} before resuming.",
                 pause_target="pr",
                 journeys=affected_ids,
                 reproduction=repro,
@@ -770,7 +785,7 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
     return None
 
 
-def evaluate_final_base_acceptance(snapshot, transversal, current_base_head, harness, ticket_count):
+def evaluate_final_base_acceptance(snapshot, transversal, current_base_head, isolation_available, ticket_count):
     """Evaluate post-integration final_base verify-spec gate after all tickets are merged and synced."""
     target_base = snapshot["target_base"]
     all_journey_ids = sorted([j["id"] for j in transversal["journeys"]], key=natural_key)
@@ -823,14 +838,14 @@ def evaluate_final_base_acceptance(snapshot, transversal, current_base_head, har
             prohibited_actions=POST_MERGE_PROHIBITED_ACTIONS,
         )
 
-    if harness.get("verifier_isolation_available", True) is False:
+    if not isolation_available:
         return build_decision(
             snapshot,
             "pause",
             "final_base_verifier_isolation_unavailable",
             head=current_base_head,
             evidence=[
-                f"Harness cannot launch an isolated verify-spec session for final_base@{current_base_head}; spec acceptance remains pending"
+                f"Harness has not confirmed isolation for verify-spec on final_base@{current_base_head}"
             ],
             unlock_condition=f"Run verify-spec in an isolated session against final_base@{current_base_head} before declaring acceptance.",
             integration_status="tickets_integrated",
@@ -1011,7 +1026,8 @@ def evaluate_final_base_acceptance(snapshot, transversal, current_base_head, har
 
 def plan_next_action(snapshot):
     target_base = snapshot["target_base"]
-    harness = snapshot.get("harness") or {}
+    harness = snapshot.get("harness") if isinstance(snapshot.get("harness"), dict) else {}
+    isolation_available = harness.get("verifier_isolation_available") is True
     local_state = snapshot.get("local_state") or {}
 
     tickets = sorted(snapshot.get("tickets", []), key=lambda t: natural_key(t["id"]))
@@ -1104,6 +1120,7 @@ def plan_next_action(snapshot):
                 and not rec["conflicts"]
                 and head_matches
                 and bound_to_head
+                and isolation_available
                 and verified_ok
                 and candidate_ok
                 and ci_green_current
@@ -1136,7 +1153,7 @@ def plan_next_action(snapshot):
                     unlock_condition=f"Reconcile or cancel the pending merge request on {pr_id} in GitHub before resuming.",
                 )
 
-            if mr.get("cancelable", True) is False:
+            if mr.get("cancelable") is not True:
                 return build_decision(
                     snapshot,
                     "pause",
@@ -1160,6 +1177,9 @@ def plan_next_action(snapshot):
             elif not bound_to_head:
                 reason = "pending_merge_unbound_head"
                 detail = f"Pending deferred merge on {pr_id} is not guaranteed to stay bound to verified head {pr_head}"
+            elif not isolation_available:
+                reason = "verifier_isolation_unavailable"
+                detail = f"Harness has not confirmed isolation for pending merge on {pr_id}@{pr_head}"
             else:
                 reason = "pending_merge_reconciliation"
                 detail = f"Pending merge request on {pr_id} requires cancellation before reconciliation"
@@ -1379,7 +1399,7 @@ def plan_next_action(snapshot):
             )
         if transversal["journeys"]:
             return evaluate_final_base_acceptance(
-                snapshot, transversal, current_base_head, harness, len(tickets)
+                snapshot, transversal, current_base_head, isolation_available, len(tickets)
             )
         return build_decision(
             snapshot,
@@ -1591,7 +1611,7 @@ def plan_next_action(snapshot):
                 ),
             )
 
-    if harness.get("verifier_isolation_available", True) is False:
+    if not isolation_available:
         return build_decision(
             snapshot,
             "pause",
@@ -1601,7 +1621,7 @@ def plan_next_action(snapshot):
             head=pr_head,
             attempts_used=rec["attempts_used"],
             evidence=[
-                f"Harness cannot launch an isolated verify-pr session for {pr_id}@{pr_head}; auto-merge blocked"
+                f"Harness has not confirmed isolation for verify-pr on {pr_id}@{pr_head}"
             ],
             unlock_condition=f"Complete isolated verification or human review for {pr_id}@{pr_head}.",
         )

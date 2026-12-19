@@ -37,6 +37,27 @@ class DeliverSpecTransversalAcceptanceTest(unittest.TestCase):
     def load_fixture(self, name):
         return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
+    def candidate_snapshot(self, verdict):
+        snap = self.load_fixture("candidate-ab-journey.json")
+        ticket = snap["tickets"][1]
+        journey = snap["transversal_acceptance"]["journeys"][0]
+        ticket["comments"].append({
+            "id": "candidate-result",
+            "author": snap["orchestrator_identity"],
+            "spec": snap["spec"],
+            "ticket": ticket["id"],
+            "pr": ticket["linked_prs"][0]["id"],
+            "kind": "spec_verification",
+            "revision_kind": "candidate",
+            "evaluated_revision": ticket["linked_prs"][0]["head"],
+            "base_head": snap["local_state"]["base_head"],
+            "journeys": [journey["id"]],
+            "criteria_verified": journey["criteria"],
+            "verdict": verdict,
+            "verifier_isolated": True,
+        })
+        return snap
+
     # --- AC1: Pre-integration candidate PR transversal verification ---
 
     def test_ac1_dispatches_candidate_verify_spec_for_completing_pr(self):
@@ -415,6 +436,51 @@ class DeliverSpecTransversalAcceptanceTest(unittest.TestCase):
 
     # --- Restart & base movement scenarios ---
 
+    def test_each_gate_requires_explicit_isolation_on_the_verdict(self):
+        candidate = self.candidate_snapshot("PASS")
+        final = self.load_fixture("final-base-ab-failure.json")
+        final_record = final["transversal_acceptance"]["parent_comments"][0]
+        final_record.update(verdict="PASS", evidence="A/B passed on base2")
+        del final_record["reproduction"], final_record["next_action"]
+        pr_record, candidate_record = candidate["tickets"][1]["comments"]
+        for snap, record, expected in (
+            (candidate, pr_record, "verify_pr"),
+            (candidate, candidate_record, "verify_spec_candidate"),
+            (final, final_record, "verify_spec_final_base"),
+        ):
+            for value in (False, None, 1, "true", "absent"):
+                with self.subTest(expected=expected, isolation=value):
+                    if value == "absent":
+                        del record["verifier_isolated"]
+                    else:
+                        record["verifier_isolated"] = value
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["action"], expected)
+                    self.assertEqual(out["acceptance_status"], "pending")
+                    self.assertIsNone(out["next_attempt"])
+            record["verifier_isolated"] = True
+
+    def test_harness_must_confirm_isolation_before_merge_or_acceptance(self):
+        candidate = self.candidate_snapshot("PASS")
+        final = self.load_fixture("final-base-ab-failure.json")
+        final["transversal_acceptance"]["parent_comments"][0]["verdict"] = "PASS"
+        for snap, target in ((candidate, "pr"), (final, "parent_spec")):
+            for value in (False, None, 1, "true", "absent"):
+                with self.subTest(target=target, isolation=value):
+                    if value == "absent":
+                        del snap["harness"]["verifier_isolation_available"]
+                    else:
+                        snap["harness"]["verifier_isolation_available"] = value
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["action"], "pause")
+                    self.assertEqual(out["pause_target"], target)
+                    self.assertIn("isolation_unavailable", out["reason"])
+                    self.assertTrue(out["unlock_condition"])
+
     def test_restart_before_final_merge_resumes_without_duplicate_delivery(self):
         snap = self.load_fixture("candidate-ab-journey.json")
         # Simulate restart after correction attempt 1 pushed b2: no duplicate deliver_ticket
@@ -725,6 +791,34 @@ class DeliverSpecTransversalAcceptanceTest(unittest.TestCase):
         out = json.loads(res.stdout)
         self.assertEqual(out["action"], "verify_spec_final_base")
         self.assertEqual(out["acceptance_status"], "pending")
+
+    def test_candidate_fail_requires_explicit_consistent_attribution(self):
+        canonical, legacy = "attributable_to_open_pr", "attributable_to_pr"
+        for fields, expected in (
+            ({}, "pause"),
+            ({canonical: None}, "pause"),
+            ({canonical: 1}, "pause"),
+            ({legacy: "true"}, "pause"),
+            ({legacy: False}, "pause"),
+            ({canonical: True, legacy: False}, "pause"),
+            ({canonical: False, legacy: True}, "pause"),
+            ({canonical: None, legacy: True}, "pause"),
+            ({legacy: True}, "correct_pr"),
+            ({canonical: True, legacy: True}, "correct_pr"),
+        ):
+            with self.subTest(fields=fields):
+                snap = self.candidate_snapshot("FAIL")
+                snap["tickets"][1]["comments"][-1].update(fields)
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 0)
+                if expected == "pause":
+                    self.assertIsNone(out["next_attempt"])
+                    self.assertTrue(out["unlock_condition"])
+                else:
+                    self.assertEqual(out["next_attempt"], 1)
 
     def test_candidate_fail_not_attributable_to_open_pr_pauses_without_attempt(self):
         snap = self.load_fixture("candidate-ab-journey.json")
