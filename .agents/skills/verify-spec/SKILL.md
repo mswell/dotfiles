@@ -24,6 +24,9 @@ If you authored the implementation, hand the parent spec and target revision to 
    - For the A/B report scenario: select version `A` while `B` is latest, reopen the client in a fresh process, download through the real control and compare bytes/SHA-256 against independent reference `A`, then switch to `B`, reopen, download and compare against independent reference `B`.
    - Detect both fixed-`B` delivery and fixed-`A` delivery even when isolated component checks pass, and detect omitted parent criteria.
    - Missing or non-distinct independent references return `INCONCLUSIVE` with an explicit unlock condition.
+   - When a journey resumes from linked records, start with a valid pair and vary the identity on either side, then omit it on both sides.
+     Replay conflicting duplicates in both orders and include a compatible legacy control.
+     Check the resulting action, its destination and any remaining retry budget before and after lifting a blocker.
 4. **Apply visual coverage when applicable.** When UI or visual criteria apply, require both:
    - The approved frame inventory validated against captured files via `.agents/skills/deliver-spec/scripts/check_frames.py`, and
    - Independent visual inspection of the rendered frames or live browser beyond `check_frames.py` (checking layout, interactive states, visual defects, and console errors) on the same evaluated revision.

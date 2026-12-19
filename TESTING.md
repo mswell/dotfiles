@@ -177,6 +177,15 @@ Antes de usar no sistema real, verifique:
 - [ ] **Logging funciona:** Log file criado em `/tmp/test.log`
 - [ ] **Docker funciona:** Container sobe e install.sh roda
 
+### Pendências de manutenção dos testes
+
+- [ ] Exercitar separadamente os manifestos de Linux e macOS em [test_shell_modules.sh](tests/test_shell_modules.sh).
+  A cópia de `theme_orchestrator.sh` para o Hyprland deve ser exigida no Linux e ficar ausente no macOS, conforme o [manifesto de instalação](setup/lib/dotfiles_manifest.sh).
+  Confirmar que remover a regra de Linux ainda faz o teste falhar.
+- [ ] Corrigir as referências de arquivos no job [Validate External URLs](.github/workflows/ci.yml).
+  Na [execução da base integrada](https://github.com/mswell/dotfiles/actions/runs/50553203877/job/155986789782), o endereço do SecLists sem revisão nem caminho de arquivo falhou antes da verificação seguinte.
+  Conferir que os recursos usados pela instalação passam e que uma referência inexistente ainda falha no job.
+
 ---
 
 ## 🐛 Troubleshooting
