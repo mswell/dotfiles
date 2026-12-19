@@ -1,0 +1,30 @@
+{
+  "mode": "spec",
+  "spec": "#88",
+  "issue": "#90",
+  "kind": "bug",
+  "reproduction": "Select report A while B is latest, reopen the synthetic consumer, and trigger download through the real fixture control; expected A bytes, observed B bytes.",
+  "hypothesis": "Selection state persists report A, so the download handler likely falls back to the latest version B instead of reading the selected report ID.",
+  "evidence": "After reopening the client, the UI selection still shows A while the download response returns B bytes.",
+  "historical_constraint": "Report downloads must remain immutable per selected version without breaking latest-version B downloads.",
+  "preserved_behavior": "Selecting version B and downloading must continue to deliver version B bytes.",
+  "analysis_mode": "local",
+  "alternatives": [
+    {
+      "name": "selection-persistence-bug",
+      "description": "Reopening loses or overwrites the selected version before download.",
+      "smallest_experiment": "Read the persisted selection right after reopen and before clicking download.",
+      "cost": "low",
+      "reversibility": "high",
+      "product_impact": "If wrong, users still receive B after fixing storage."
+    },
+    {
+      "name": "download-resolution-bug",
+      "description": "Download action ignores persisted selection and resolves the latest report B.",
+      "smallest_experiment": "Invoke the download control with version A already persisted and inspect which version ID is requested.",
+      "cost": "low",
+      "reversibility": "high",
+      "product_impact": "Fixes wrong-report downloads while preserving B selection and download."
+    }
+  ]
+}

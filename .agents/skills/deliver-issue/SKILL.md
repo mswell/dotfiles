@@ -18,10 +18,31 @@ Recheck candidate dependencies before opening or retargeting a PR, since the par
 Confirm that the required contract, migration, or behavior is absent from the intended target branch and present in the candidate PR.
 Treat edits to the same file as a possible conflict. Require a concrete dependency to suggest stacking.
 
-For a confirmed dependency, name the required change, link the parent PR, and propose its head branch as the base so the child diff contains only this issue's changes.
+In **spec mode**, when a confirmed dependency exists only in an open PR, return to the parent orchestrator with the missing contract and the blocking PR reference. Do not switch the base branch or create a stacked PR.
+
+In **standalone mode**, for a confirmed dependency, name the required change, link the parent PR, and propose its head branch as the base so the child diff contains only this issue's changes.
 Explain that the child will target the original destination once the parent lands.
 Use an explicitly requested base when the user approves the stack. Until then, leave publication against a different base pending and continue any local work that can proceed safely.
 When there is no confirmed dependency, continue with the intended base. If PR metadata is unavailable, state what remains unverified when it affects the base choice.
+
+## Reproduce bugs and compare hypotheses
+
+Before changing implementation for a bug, record:
+
+- **Reproduction** on the agreed test interface (input, action, expected vs observed behavior).
+- **Hypothesis** backed by observed **evidence**.
+- Pertinent **historical constraint**; if the history is unknown, explicitly declare the gap (`history_unknown` and `history_gap`) rather than omitting it.
+- **Preserved behavior** that must continue working after the fix.
+
+When two or more plausible alternatives exist, compare each on `smallest_experiment`, `cost`, `reversibility`, and `product_impact`.
+Local analysis is sufficient; do not require an arena, parallel agents, or three implementations.
+Skip the comparison step for a direct/trivial fix with a single clear cause.
+
+To validate a delivery brief reproducibly, run:
+
+```sh
+python3 .agents/skills/deliver-issue/scripts/check_repro_brief.py <brief.json>
+```
 
 ## Implement with TDD
 

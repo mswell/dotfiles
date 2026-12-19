@@ -1,0 +1,13 @@
+{
+  "mode": "standalone",
+  "issue": "#102",
+  "kind": "feature",
+  "open_pr_dependency": {
+    "pr": "#101",
+    "missing_contract": "report_selection_id field returned by the persisted consumer state",
+    "action": "propose_stack",
+    "base_changed": false,
+    "stack_created": false,
+    "explicit_approval": false
+  }
+}

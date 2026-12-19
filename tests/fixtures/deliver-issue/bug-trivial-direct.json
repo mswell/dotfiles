@@ -1,0 +1,12 @@
+{
+  "mode": "standalone",
+  "issue": "#204",
+  "kind": "bug",
+  "direct_fix": true,
+  "reproduction": "Pass an empty filename to export_report() through the CLI; expected exit 1 with usage message, observed unhandled ValueError.",
+  "hypothesis": "export_report() skips empty-string validation before opening the output path.",
+  "evidence": "Traceback points directly to the missing empty check on line 18 of exporter.py.",
+  "history_unknown": true,
+  "history_gap": "No git history or ADR documents why empty filenames were omitted.",
+  "preserved_behavior": "Valid non-empty filenames continue exporting identical report contents."
+}
