@@ -1,0 +1,12 @@
+{
+  "inspected": true,
+  "revision": "abc1234",
+  "inspector": "independent-verifier",
+  "frames": [
+    {
+      "id": "frame-ab-selector",
+      "status": "pass",
+      "notes": "Selector label, active state for version A, and download control are visible with no clipping or console errors."
+    }
+  ]
+}
