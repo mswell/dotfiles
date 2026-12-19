@@ -579,6 +579,24 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
                 self.assertEqual(out["attempts_used"], 1)
                 self.assertIsNone(out["next_attempt"])
 
+    def test_pause_with_blank_pr_targets_a_single_open_pr_or_the_ticket(self):
+        for ambiguous in (False, True):
+            with self.subTest(ambiguous=ambiguous):
+                snap = self.paused_after_one_reservation(1, resolved=False)
+                ticket = snap["tickets"][1]
+                ticket["comments"][-1]["pr"] = "   "
+                if ambiguous:
+                    ticket["linked_prs"].append(dict(ticket["linked_prs"][0], id="#106"))
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], "pause")
+                self.assertEqual(out["reason"], "attributable_pause_active")
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertEqual(out["pause_target"], "ticket" if ambiguous else "pr")
+                self.assertEqual(out["pr"], None if ambiguous else "#105")
+                self.assertEqual(out["head"], None if ambiguous else "b3")
+
     def test_resolved_pause_does_not_reset_or_block_later_reservations(self):
         for count in (0, 1):
             with self.subTest(count=count):
@@ -720,6 +738,25 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
                     self.assertIn("input_head", " ".join(out["evidence"]))
                 comments.reverse()
                 self.assertEqual(self.run_planner(self.write_snapshot(snap)).stdout, res.stdout)
+
+    def test_legacy_reservation_duplicate_keeps_the_confirmed_input(self):
+        for interrupted, expected in ((False, "correct_pr"), (True, "pause")):
+            with self.subTest(interrupted=interrupted):
+                snap = self.correction_snapshot()
+                ticket = snap["tickets"][1]
+                reservation = next(c for c in ticket["comments"] if c["kind"] == "correction_reservation")
+                legacy = dict(reservation, id="c-res-0")
+                del legacy["input_head"]
+                ticket["comments"].insert(0, legacy)
+                if interrupted:
+                    ticket["comments"] = [c for c in ticket["comments"] if c["kind"] != "correction_outcome"]
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                if interrupted:
+                    self.assertEqual(out["reason"], "interrupted_attempt_without_result")
 
     def test_correction_outcome_needs_a_valid_disposition_to_resume(self):
         for disposition, expected in (

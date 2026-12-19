@@ -294,12 +294,8 @@ def analyze_records(snapshot, ticket):
                 conflicts.append(f"Missing PR for {kind} on ticket {ticket['id']} ({cid})")
 
             if kind == "correction_reservation":
-                prev = reservations.setdefault(attempt, c)
-                if prev.get("input_head") != c.get("input_head"):
-                    conflicts.append(
-                        f"Conflicting correction_reservation for attempt {attempt} on ticket {ticket['id']}: "
-                        f"{prev.get('id')} vs {cid}"
-                    )
+                if attempt not in reservations or not is_nonempty_str(reservations[attempt].get("input_head")):
+                    reservations[attempt] = c
             else:
                 disp = c.get("disposition")
                 if disp not in ("success", "stale", "blocked"):
@@ -1259,10 +1255,10 @@ def plan_next_action(snapshot):
             [pr for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")],
             key=lambda p: natural_key(p.get("id") or ""),
         )
+        target = open_prs_for_ticket[0] if len(open_prs_for_ticket) == 1 else {}
+        if not is_nonempty_str(target.get("id")) or target.get("link_verified") is False:
+            target = {}
         if rec["conflicts"]:
-            target = open_prs_for_ticket[0] if len(open_prs_for_ticket) == 1 else {}
-            if not is_nonempty_str(target.get("id")) or target.get("link_verified") is False:
-                target = {}
             return build_decision(
                 snapshot,
                 "pause",
@@ -1286,8 +1282,8 @@ def plan_next_action(snapshot):
                 "pause",
                 "attributable_pause_active",
                 ticket=tid,
-                pr=pause.get("pr"),
-                head=pause.get("head"),
+                pr=target.get("id"),
+                head=target.get("head"),
                 attempts_used=rec["attempts_used"],
                 evidence=evidence,
                 unlock_condition=pause.get("unlock_condition")
@@ -1305,8 +1301,8 @@ def plan_next_action(snapshot):
                 "pause",
                 "blocked_outcome_pending_pause",
                 ticket=tid,
-                pr=blocked.get("pr"),
-                head=blocked.get("head") or blocked.get("input_head"),
+                pr=target.get("id"),
+                head=target.get("head"),
                 attempts_used=rec["attempts_used"],
                 evidence=evidence,
                 unlock_condition=blocked.get("unlock_condition")
