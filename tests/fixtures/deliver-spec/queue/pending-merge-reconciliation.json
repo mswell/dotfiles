@@ -1,0 +1,95 @@
+{
+  "spec": "#88",
+  "target_base": "master",
+  "orchestrator_identity": "deliver-spec-bot",
+  "harness": {
+    "verifier_isolation_available": true,
+    "deferred_merge_bound_to_head": true
+  },
+  "local_state": {
+    "base_synced_to_remote": true,
+    "pending_cleanup": []
+  },
+  "tickets": [
+    {
+      "id": "#89",
+      "title": "Ticket A",
+      "state": "closed",
+      "state_reason": "completed",
+      "dependencies": [],
+      "linked_prs": [
+        {
+          "id": "#100",
+          "state": "closed",
+          "base": "master",
+          "head": "a1",
+          "merged": true,
+          "merged_head": "a1",
+          "link_verified": true
+        }
+      ],
+      "comments": []
+    },
+    {
+      "id": "#94",
+      "title": "Ticket B: A/B report download",
+      "state": "open",
+      "dependencies": ["#89"],
+      "linked_prs": [
+        {
+          "id": "#105",
+          "state": "open",
+          "base": "master",
+          "head": "b2",
+          "merged": false,
+          "link_verified": true,
+          "merge_request": {
+            "pending": true,
+            "kind": "auto_merge",
+            "attributable": true,
+            "cancelable": true,
+            "expected_head": "b1",
+            "bound_to_head": true
+          },
+          "ci": {
+            "head": "b2",
+            "status": "green",
+            "checks": ["tests"]
+          }
+        }
+      ],
+      "comments": [
+        {
+          "id": "c-merge-b1",
+          "author": "deliver-spec-bot",
+          "spec": "#88",
+          "ticket": "#94",
+          "pr": "#105",
+          "kind": "merge_intent",
+          "head": "b1",
+          "evidence": "Recorded merge intent for verified head b1"
+        },
+        {
+          "id": "c-verify-b1",
+          "author": "deliver-spec-bot",
+          "spec": "#88",
+          "ticket": "#94",
+          "pr": "#105",
+          "kind": "verification",
+          "head": "b1",
+          "verdict": "PASS",
+          "verifier_isolated": true,
+          "evidence": "A/B report download passed on b1"
+        }
+      ]
+    },
+    {
+      "id": "#96",
+      "title": "Ticket C: independently eligible",
+      "state": "open",
+      "dependencies": ["#89"],
+      "linked_prs": [],
+      "comments": []
+    }
+  ]
+}

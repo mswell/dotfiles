@@ -1,0 +1,139 @@
+{
+  "spec": "#88",
+  "target_base": "master",
+  "orchestrator_identity": "deliver-spec-bot",
+  "harness": {
+    "verifier_isolation_available": true,
+    "deferred_merge_bound_to_head": true
+  },
+  "local_state": {
+    "base_synced_to_remote": true,
+    "pending_cleanup": []
+  },
+  "tickets": [
+    {
+      "id": "#89",
+      "title": "Ticket A",
+      "state": "closed",
+      "state_reason": "completed",
+      "dependencies": [],
+      "linked_prs": [
+        {
+          "id": "#100",
+          "state": "closed",
+          "base": "master",
+          "head": "a1",
+          "merged": true,
+          "merged_head": "a1",
+          "link_verified": true
+        }
+      ],
+      "comments": []
+    },
+    {
+      "id": "#94",
+      "title": "Ticket B: A/B report download",
+      "state": "open",
+      "dependencies": ["#89"],
+      "linked_prs": [
+        {
+          "id": "#105",
+          "state": "open",
+          "base": "master",
+          "head": "b3",
+          "merged": false,
+          "link_verified": true,
+          "merge_request": {
+            "pending": false
+          },
+          "ci": {
+            "head": "b3",
+            "status": "green",
+            "checks": ["tests"]
+          }
+        }
+      ],
+      "comments": [
+        {
+          "id": "c-v-b1",
+          "author": "deliver-spec-bot",
+          "spec": "#88",
+          "ticket": "#94",
+          "pr": "#105",
+          "kind": "verification",
+          "head": "b1",
+          "verdict": "FAIL",
+          "verifier_isolated": true,
+          "evidence": "Selecting report A downloaded latest report B after reload"
+        },
+        {
+          "id": "c-res-1",
+          "author": "deliver-spec-bot",
+          "spec": "#88",
+          "ticket": "#94",
+          "pr": "#105",
+          "kind": "correction_reservation",
+          "attempt": 1,
+          "input_head": "b1",
+          "evidence": "Reserved correction attempt 1 for b1"
+        },
+        {
+          "id": "c-out-1",
+          "author": "deliver-spec-bot",
+          "spec": "#88",
+          "ticket": "#94",
+          "pr": "#105",
+          "kind": "correction_outcome",
+          "attempt": 1,
+          "input_head": "b1",
+          "resulting_head": "b2",
+          "disposition": "success",
+          "evidence": "Pushed b2"
+        },
+        {
+          "id": "c-v-b2",
+          "author": "deliver-spec-bot",
+          "spec": "#88",
+          "ticket": "#94",
+          "pr": "#105",
+          "kind": "verification",
+          "head": "b2",
+          "verdict": "PASS",
+          "verifier_isolated": true,
+          "evidence": "A/B download verified on b2; CI failed on b2"
+        },
+        {
+          "id": "c-res-2",
+          "author": "deliver-spec-bot",
+          "spec": "#88",
+          "ticket": "#94",
+          "pr": "#105",
+          "kind": "correction_reservation",
+          "attempt": 2,
+          "input_head": "b2",
+          "evidence": "Reserved correction attempt 2 for b2 before interruption"
+        },
+        {
+          "id": "c-v-b3",
+          "author": "deliver-spec-bot",
+          "spec": "#88",
+          "ticket": "#94",
+          "pr": "#105",
+          "kind": "verification",
+          "head": "b3",
+          "verdict": "FAIL",
+          "verifier_isolated": true,
+          "evidence": "Report A download still regressed on b3"
+        }
+      ]
+    },
+    {
+      "id": "#96",
+      "title": "Ticket C",
+      "state": "open",
+      "dependencies": ["#94"],
+      "linked_prs": [],
+      "comments": []
+    }
+  ]
+}

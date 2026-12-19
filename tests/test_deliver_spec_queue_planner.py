@@ -1,0 +1,1018 @@
+import ast
+import copy
+import json
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PLANNER = ROOT / ".agents/skills/deliver-spec/scripts/plan_next_action.py"
+FIXTURES = ROOT / "tests/fixtures/deliver-spec/queue"
+
+
+class DeliverSpecQueuePlannerTest(unittest.TestCase):
+    def run_planner(self, path, as_json=True):
+        cmd = [sys.executable, str(PLANNER), str(path)]
+        if as_json:
+            cmd.append("--json")
+        return subprocess.run(
+            cmd,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+
+    def write_snapshot(self, data):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        target = Path(temp.name) / "snapshot.json"
+        target.write_text(json.dumps(data), encoding="utf-8")
+        return target
+
+    def load_fixture(self, name):
+        return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+    def base_healthy_snapshot(self):
+        return {
+            "spec": "#88",
+            "target_base": "master",
+            "orchestrator_identity": "deliver-spec-bot",
+            "harness": {
+                "verifier_isolation_available": True,
+                "deferred_merge_bound_to_head": True,
+            },
+            "local_state": {
+                "base_synced_to_remote": True,
+                "pending_cleanup": [],
+            },
+            "tickets": [
+                {
+                    "id": "#89",
+                    "title": "Ticket A",
+                    "state": "closed",
+                    "state_reason": "completed",
+                    "dependencies": [],
+                    "linked_prs": [
+                        {
+                            "id": "#100",
+                            "state": "closed",
+                            "base": "master",
+                            "head": "a1",
+                            "merged": True,
+                            "merged_head": "a1",
+                            "link_verified": True,
+                        }
+                    ],
+                    "comments": [],
+                },
+                {
+                    "id": "#94",
+                    "title": "Ticket B: A/B report download",
+                    "state": "open",
+                    "dependencies": ["#89"],
+                    "linked_prs": [],
+                    "comments": [],
+                },
+                {
+                    "id": "#96",
+                    "title": "Ticket C",
+                    "state": "open",
+                    "dependencies": ["#94"],
+                    "linked_prs": [],
+                    "comments": [],
+                },
+            ],
+        }
+
+    def test_resume_open_pr_dispatches_verify_without_redelivering(self):
+        result = self.run_planner(FIXTURES / "resume-open-pr.json", as_json=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["mode"], "read_only")
+        self.assertTrue(payload["live_recheck_required"])
+        self.assertEqual(payload["action"], "verify_pr")
+        self.assertEqual(payload["ticket"], "#94")
+        self.assertEqual(payload["pr"], "#105")
+        self.assertEqual(payload["head"], "b1")
+        self.assertEqual(payload["attempts_used"], 0)
+        self.assertIsNone(payload["unlock_condition"])
+        self.assertTrue(payload["evidence"])
+
+    def test_healthy_path_progression_from_delivery_to_completion(self):
+        # 1. B open without PR -> deliver_ticket
+        snap = self.base_healthy_snapshot()
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "deliver_ticket")
+        self.assertEqual(out["ticket"], "#94")
+
+        # 2. B has open PR at b1, verified PASS+NOTES (nonblocking), CI pending -> wait_for_ci
+        snap["tickets"][1]["linked_prs"] = [
+            {
+                "id": "#105",
+                "state": "open",
+                "base": "master",
+                "head": "b1",
+                "merged": False,
+                "link_verified": True,
+                "merge_request": {"pending": False},
+                "ci": {"head": "b1", "status": "pending", "checks": ["tests"]},
+            }
+        ]
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-v-b1",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "verification",
+                "head": "b1",
+                "verdict": "PASS+NOTES",
+                "blocking_notes": False,
+                "verifier_isolated": True,
+                "evidence": "A/B download passed with minor note",
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "wait_for_ci")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["head"], "b1")
+
+        # 3. CI turns green at b1 -> merge_pr
+        snap["tickets"][1]["linked_prs"][0]["ci"]["status"] = "green"
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "merge_pr")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["pr"], "#105")
+        self.assertEqual(out["head"], "b1")
+
+        # 4. B merged with pending attributable cleanup -> sync_and_cleanup
+        snap["tickets"][1]["state"] = "closed"
+        snap["tickets"][1]["state_reason"] = "completed"
+        snap["tickets"][1]["linked_prs"][0]["state"] = "closed"
+        snap["tickets"][1]["linked_prs"][0]["merged"] = True
+        snap["tickets"][1]["linked_prs"][0]["merged_head"] = "b1"
+        snap["local_state"]["pending_cleanup"] = [
+            {
+                "ticket": "#94",
+                "pr": "#105",
+                "branch": "feat/ab-report",
+                "head": "b1",
+                "attributable": True,
+                "local_branch_matches_merged_head": True,
+                "worktree_clean": True,
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "sync_and_cleanup")
+        self.assertEqual(out["ticket"], "#94")
+
+        # 5. Cleanup done -> deliver_ticket for C
+        snap["local_state"]["pending_cleanup"] = []
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "deliver_ticket")
+        self.assertEqual(out["ticket"], "#96")
+
+        # 6. C also completed -> complete_spec
+        snap["tickets"][2]["state"] = "closed"
+        snap["tickets"][2]["state_reason"] = "completed"
+        snap["tickets"][2]["linked_prs"] = [
+            {
+                "id": "#106",
+                "state": "closed",
+                "base": "master",
+                "head": "c1",
+                "merged": True,
+                "merged_head": "c1",
+                "link_verified": True,
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "complete_spec")
+
+    def test_shuffled_order_produces_byte_identical_deterministic_decision(self):
+        original = self.load_fixture("two-corrections-exhausted.json")
+        baseline = self.run_planner(self.write_snapshot(original), as_json=True)
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+
+        rng = random.Random(42)
+        for _ in range(5):
+            shuffled = copy.deepcopy(original)
+            rng.shuffle(shuffled["tickets"])
+            for ticket in shuffled["tickets"]:
+                rng.shuffle(ticket["dependencies"])
+                rng.shuffle(ticket["linked_prs"])
+                rng.shuffle(ticket["comments"])
+            result = self.run_planner(self.write_snapshot(shuffled), as_json=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, baseline.stdout)
+
+    def test_pending_merge_reconciliation_prioritized_over_other_eligible_tickets(self):
+        result = self.run_planner(FIXTURES / "pending-merge-reconciliation.json", as_json=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["action"], "cancel_pending_merge")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["pr"], "#105")
+        self.assertEqual(out["head"], "b2")
+        self.assertEqual(out["reason"], "pending_merge_stale_head")
+
+    def test_pending_merge_on_now_blocked_ticket_still_cancels_before_eligible_ticket(self):
+        snap = self.load_fixture("pending-merge-reconciliation.json")
+        # Ticket #94 gains an unresolved dependency (#99) while #96 is eligible
+        snap["tickets"].append(
+            {
+                "id": "#99",
+                "title": "New blocker",
+                "state": "open",
+                "dependencies": [],
+                "linked_prs": [],
+                "comments": [],
+            }
+        )
+        snap["tickets"][1]["dependencies"].append("#99")
+        snap["tickets"][1]["linked_prs"][0]["head"] = "b1"
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "cancel_pending_merge")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["reason"], "pending_merge_ticket_blocked")
+
+    def test_unattributable_pending_merge_pauses(self):
+        snap = self.load_fixture("pending-merge-reconciliation.json")
+        snap["tickets"][1]["linked_prs"][0]["merge_request"]["attributable"] = False
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["reason"], "unattributable_pending_merge")
+        self.assertTrue(out["unlock_condition"])
+
+    def test_attributed_pause_takes_priority_over_other_eligible_ticket(self):
+        snap = self.base_healthy_snapshot()
+        # Make #96 independently eligible, while #94 has an active attributable pause
+        snap["tickets"][2]["dependencies"] = ["#89"]
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-pause-1",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "kind": "pause",
+                "reason": "product_decision_required",
+                "unlock_condition": "Confirm whether report A reload preserves filter query params",
+                "resolved": False,
+                "evidence": "Delivery paused waiting for product decision",
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["reason"], "attributable_pause_active")
+        self.assertIn("filter query params", out["unlock_condition"])
+
+    def test_blocked_delivery_outcome_acts_as_pause_even_without_pause_comment(self):
+        snap = self.base_healthy_snapshot()
+        snap["tickets"][2]["dependencies"] = ["#89"]
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-blocked-1",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "kind": "delivery_outcome",
+                "disposition": "blocked",
+                "reason": "product_decision_required",
+                "unlock_condition": "Product owner approves fallback behavior",
+                "resolved": False,
+                "evidence": "Interrupted before separate pause comment",
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["reason"], "blocked_outcome_pending_pause")
+        self.assertIn("Product owner approves", out["unlock_condition"])
+
+    def test_unattributed_pause_comment_is_ignored(self):
+        snap = self.base_healthy_snapshot()
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-spoof",
+                "author": "random-commenter",
+                "spec": "#88",
+                "ticket": "#94",
+                "kind": "pause",
+                "reason": "spoofed_pause",
+                "unlock_condition": "Never",
+                "resolved": False,
+                "evidence": "Spoofed comment",
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "deliver_ticket")
+        self.assertEqual(out["ticket"], "#94")
+
+    def test_dependency_cycle_pauses_without_releasing_delivery(self):
+        snap = self.base_healthy_snapshot()
+        snap["tickets"][1]["dependencies"] = ["#96"]
+        snap["tickets"][2]["dependencies"] = ["#94"]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["reason"], "dependency_cycle")
+        self.assertTrue(any("#94" in e and "#96" in e for e in out["evidence"]))
+        self.assertTrue(out["unlock_condition"])
+
+    def test_ambiguous_pr_link_pauses(self):
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["linked_prs"].append(
+            {
+                "id": "#109",
+                "state": "open",
+                "base": "master",
+                "head": "b1-alt",
+                "merged": False,
+                "link_verified": True,
+            }
+        )
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["reason"], "ambiguous_pr_link")
+        self.assertTrue(out["unlock_condition"])
+
+    def test_ambiguous_pr_base_pauses(self):
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["linked_prs"][0]["base"] = "develop"
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["reason"], "ambiguous_pr_base")
+
+    def test_interrupted_attempt_without_result_on_unchanged_head_pauses(self):
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-v-b1",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "verification",
+                "head": "b1",
+                "verdict": "FAIL",
+                "verifier_isolated": True,
+                "evidence": "Failed on b1",
+            },
+            {
+                "id": "c-res-1",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "correction_reservation",
+                "attempt": 1,
+                "input_head": "b1",
+                "evidence": "Reserved attempt 1 at b1; session interrupted",
+            },
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["reason"], "interrupted_attempt_without_result")
+        self.assertEqual(out["attempts_used"], 1)
+        self.assertTrue(out["unlock_condition"])
+
+    def test_dependency_closed_without_merge_does_not_unblock_dependent(self):
+        snap = self.base_healthy_snapshot()
+        snap["tickets"][0]["linked_prs"] = []
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["reason"], "dependency_closed_without_merge")
+        self.assertTrue(any("#89" in e for e in out["evidence"]))
+        self.assertTrue(out["unlock_condition"])
+
+    def test_stale_ci_failure_on_old_head_does_not_spend_attempt(self):
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["linked_prs"][0]["head"] = "b2"
+        snap["tickets"][1]["linked_prs"][0]["ci"] = {
+            "head": "b1",
+            "status": "failed",
+            "checks": ["tests"],
+        }
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-v-b1",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "verification",
+                "head": "b1",
+                "verdict": "PASS",
+                "verifier_isolated": True,
+                "evidence": "Passed on b1 before head moved to b2",
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "verify_pr")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["head"], "b2")
+        self.assertEqual(out["attempts_used"], 0)
+        self.assertEqual(out["reason"], "new_head_requires_fresh_verification")
+
+    def test_stale_ci_failure_after_new_head_verified_waits_for_current_ci_without_attempt(self):
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["linked_prs"][0]["head"] = "b2"
+        snap["tickets"][1]["linked_prs"][0]["ci"] = {
+            "head": "b1",
+            "status": "failed",
+            "checks": ["tests"],
+        }
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-v-b2",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "verification",
+                "head": "b2",
+                "verdict": "PASS",
+                "verifier_isolated": True,
+                "evidence": "Passed on b2",
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "wait_for_ci")
+        self.assertEqual(out["head"], "b2")
+        self.assertEqual(out["attempts_used"], 0)
+        self.assertEqual(out["reason"], "stale_ci_ignored_awaiting_current_head")
+
+    def test_new_head_requires_fresh_verification_even_if_previous_head_passed(self):
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["linked_prs"][0]["head"] = "b2"
+        snap["tickets"][1]["linked_prs"][0]["ci"] = {
+            "head": "b2",
+            "status": "green",
+            "checks": ["tests"],
+        }
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-v-b1",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "verification",
+                "head": "b1",
+                "verdict": "PASS",
+                "verifier_isolated": True,
+                "evidence": "Passed on b1",
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "verify_pr")
+        self.assertEqual(out["head"], "b2")
+        self.assertEqual(out["reason"], "new_head_requires_fresh_verification")
+
+    def test_two_used_corrections_persist_across_restart_and_block_third_attempt(self):
+        result = self.run_planner(FIXTURES / "two-corrections-exhausted.json", as_json=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["pr"], "#105")
+        self.assertEqual(out["head"], "b3")
+        self.assertEqual(out["attempts_used"], 2)
+        self.assertEqual(out["reason"], "correction_attempts_exhausted")
+        self.assertTrue(out["unlock_condition"])
+
+    def test_interrupted_second_attempt_that_pushed_b3_verifies_b3_keeping_two_attempts(self):
+        snap = self.load_fixture("two-corrections-exhausted.json")
+        # Remove c-v-b3 so b3 has not been verified yet after restart
+        snap["tickets"][1]["comments"] = [
+            c for c in snap["tickets"][1]["comments"] if c["id"] != "c-v-b3"
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "verify_pr")
+        self.assertEqual(out["head"], "b3")
+        self.assertEqual(out["attempts_used"], 2)
+
+    def test_conflicting_records_pause_instead_of_assuming_zero_attempts(self):
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-res-1a",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "correction_reservation",
+                "attempt": 1,
+                "input_head": "b1",
+                "evidence": "Reservation 1 on b1",
+            },
+            {
+                "id": "c-res-1b",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "correction_reservation",
+                "attempt": 1,
+                "input_head": "b0",
+                "evidence": "Conflicting reservation 1 on b0",
+            },
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["reason"], "conflicting_orchestration_records")
+        self.assertTrue(out["unlock_condition"])
+
+    def test_unattributed_local_artifact_pauses_before_next_ticket(self):
+        snap = self.base_healthy_snapshot()
+        snap["local_state"]["pending_cleanup"] = [
+            {
+                "ticket": "#89",
+                "pr": "#100",
+                "branch": "feat/a",
+                "head": "a1",
+                "attributable": False,
+                "local_branch_matches_merged_head": True,
+                "worktree_clean": True,
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["ticket"], "#89")
+        self.assertEqual(out["reason"], "unattributed_local_artifact")
+        self.assertTrue(out["unlock_condition"])
+
+    def test_human_readable_summary_output_and_read_only_guarantees(self):
+        result = self.run_planner(FIXTURES / "resume-open-pr.json", as_json=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("action: verify_pr", result.stdout)
+        self.assertIn("ticket: #94", result.stdout)
+        self.assertIn("mode: read_only", result.stdout)
+        self.assertIn("live_recheck_required: true", result.stdout)
+
+        # Static audit: planner must not import network, subprocess, or file-mutation modules
+        tree = ast.parse(PLANNER.read_text(encoding="utf-8"))
+        forbidden_modules = {
+            "urllib",
+            "http",
+            "socket",
+            "subprocess",
+            "shutil",
+            "requests",
+            "os",
+        }
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        self.assertFalse(
+            imported & forbidden_modules,
+            f"Planner imported forbidden side-effect modules: {sorted(imported & forbidden_modules)}",
+        )
+
+    def test_verification_fail_and_ci_fail_propose_correct_pr_until_limit(self):
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-v-b1",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "verification",
+                "head": "b1",
+                "verdict": "FAIL",
+                "verifier_isolated": True,
+                "evidence": "A/B download failed on b1",
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "correct_pr")
+        self.assertEqual(out["next_attempt"], 1)
+        self.assertEqual(out["attempts_used"], 0)
+        self.assertEqual(out["reason"], "verification_failed")
+
+        # After attempt 1 succeeds on b2 and verifies PASS, CI fails on b2 -> attempt 2
+        snap["tickets"][1]["linked_prs"][0]["head"] = "b2"
+        snap["tickets"][1]["linked_prs"][0]["ci"] = {"head": "b2", "status": "failed"}
+        snap["tickets"][1]["comments"].extend(
+            [
+                {
+                    "id": "c-res-1",
+                    "author": "deliver-spec-bot",
+                    "spec": "#88",
+                    "ticket": "#94",
+                    "pr": "#105",
+                    "kind": "correction_reservation",
+                    "attempt": 1,
+                    "input_head": "b1",
+                },
+                {
+                    "id": "c-out-1",
+                    "author": "deliver-spec-bot",
+                    "spec": "#88",
+                    "ticket": "#94",
+                    "pr": "#105",
+                    "kind": "correction_outcome",
+                    "attempt": 1,
+                    "input_head": "b1",
+                    "resulting_head": "b2",
+                    "disposition": "success",
+                },
+                {
+                    "id": "c-v-b2",
+                    "author": "deliver-spec-bot",
+                    "spec": "#88",
+                    "ticket": "#94",
+                    "pr": "#105",
+                    "kind": "verification",
+                    "head": "b2",
+                    "verdict": "PASS",
+                    "verifier_isolated": True,
+                },
+            ]
+        )
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "correct_pr")
+        self.assertEqual(out["next_attempt"], 2)
+        self.assertEqual(out["attempts_used"], 1)
+        self.assertEqual(out["reason"], "ci_failed_on_verified_head")
+
+    def test_inconclusive_verification_and_missing_isolation_pause_without_correction(self):
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["harness"]["verifier_isolation_available"] = False
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["reason"], "verifier_isolation_unavailable")
+
+        snap["harness"]["verifier_isolation_available"] = True
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-v-inc",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "verification",
+                "head": "b1",
+                "verdict": "INCONCLUSIVE",
+                "verifier_isolated": True,
+                "evidence": "Missing A/B seed fixture",
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["reason"], "verification_inconclusive")
+        self.assertEqual(out["attempts_used"], 0)
+
+    def test_records_unreadable_and_invalid_snapshot_handling(self):
+        snap = self.base_healthy_snapshot()
+        snap["records_unreadable"] = True
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["reason"], "orchestration_records_unreadable")
+
+        bad = self.write_snapshot({"spec": ""})
+        res = self.run_planner(bad)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("error:", res.stderr)
+
+    def test_pending_merge_valid_waits_for_merge_and_rejects_wrong_base_or_unverified_link(self):
+        snap = self.load_fixture("pending-merge-reconciliation.json")
+        # Align head with merge_intent b1 and green CI on b1 -> wait_for_merge
+        snap["tickets"][1]["linked_prs"][0]["head"] = "b1"
+        snap["tickets"][1]["linked_prs"][0]["ci"] = {"head": "b1", "status": "green"}
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "wait_for_merge")
+        self.assertEqual(out["ticket"], "#94")
+
+        # Wrong base on pending merge must NOT wait_for_merge
+        wrong_base = copy.deepcopy(snap)
+        wrong_base["tickets"][1]["linked_prs"][0]["base"] = "develop"
+        res = self.run_planner(self.write_snapshot(wrong_base))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "cancel_pending_merge")
+
+        # Unverified link on pending merge must NOT wait_for_merge
+        unverified = copy.deepcopy(snap)
+        unverified["tickets"][1]["linked_prs"][0]["link_verified"] = False
+        res = self.run_planner(self.write_snapshot(unverified))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "cancel_pending_merge")
+
+        # Uncancelable pending merge pauses
+        uncancelable = copy.deepcopy(snap)
+        uncancelable["tickets"][1]["linked_prs"][0]["head"] = "b2"
+        uncancelable["tickets"][1]["linked_prs"][0]["merge_request"]["cancelable"] = False
+        res = self.run_planner(self.write_snapshot(uncancelable))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["reason"], "uncancelable_pending_merge")
+
+        # Unbound deferred pending merge cancels
+        unbound = copy.deepcopy(snap)
+        unbound["tickets"][1]["linked_prs"][0]["merge_request"]["bound_to_head"] = False
+        res = self.run_planner(self.write_snapshot(unbound))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "cancel_pending_merge")
+        self.assertEqual(out["reason"], "pending_merge_unbound_head")
+
+    def test_per_ticket_records_unreadable_blocks_other_eligible_ticket(self):
+        snap = self.base_healthy_snapshot()
+        snap["tickets"][2]["dependencies"] = ["#89"]  # #96 is independently eligible
+        snap["tickets"][1]["dependencies"] = ["#96"]  # #94 is blocked, but unreadable
+        snap["tickets"][1]["records_unreadable"] = True
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["ticket"], "#94")
+        self.assertEqual(out["reason"], "orchestration_records_unreadable")
+
+    def test_multiple_merge_intents_select_latest_by_id_not_lexicographical_head(self):
+        snap = self.load_fixture("pending-merge-reconciliation.json")
+        pr = snap["tickets"][1]["linked_prs"][0]
+        pr["head"] = "01abcd"
+        pr["merge_request"] = {"pending": True, "attributable": True, "cancelable": True}
+        pr["ci"] = {"head": "01abcd", "status": "green"}
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-1",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "merge_intent",
+                "head": "ff0000",
+            },
+            {
+                "id": "c-2",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "merge_intent",
+                "head": "01abcd",
+            },
+            {
+                "id": "c-v-2",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "verification",
+                "head": "01abcd",
+                "verdict": "PASS",
+                "verifier_isolated": True,
+            },
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "wait_for_merge")
+        self.assertEqual(out["head"], "01abcd")
+
+    def test_non_integer_attempt_reports_conflict_without_crashing(self):
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-bad-attempt",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "correction_reservation",
+                "attempt": "bad",
+                "input_head": "b1",
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["reason"], "conflicting_orchestration_records")
+
+    def test_dirty_worktree_and_local_branch_mismatch_and_sync_base(self):
+        snap = self.base_healthy_snapshot()
+        snap["local_state"]["pending_cleanup"] = [
+            {
+                "ticket": "#89",
+                "pr": "#100",
+                "branch": "feat/a",
+                "head": "a1",
+                "attributable": True,
+                "local_branch_matches_merged_head": True,
+                "worktree_clean": False,
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["reason"], "dirty_local_worktree")
+
+        snap["local_state"]["pending_cleanup"][0]["worktree_clean"] = True
+        snap["local_state"]["pending_cleanup"][0]["local_branch_matches_merged_head"] = False
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["reason"], "local_branch_mismatch")
+
+        snap["local_state"]["pending_cleanup"] = []
+        snap["local_state"]["base_synced_to_remote"] = False
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "sync_base")
+
+        # Cleanup entry for an unmerged ticket pauses instead of cleaning
+        snap["local_state"]["base_synced_to_remote"] = True
+        snap["local_state"]["pending_cleanup"] = [
+            {
+                "ticket": "#94",
+                "pr": "#105",
+                "branch": "feat/b",
+                "head": "b1",
+                "attributable": True,
+                "local_branch_matches_merged_head": True,
+                "worktree_clean": True,
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["action"], "pause")
+        self.assertEqual(out["reason"], "cleanup_ticket_not_confirmed_merged")
+
+    def test_interrupted_merge_on_now_blocked_ticket_pauses_deterministically(self):
+        snap = self.load_fixture("pending-merge-reconciliation.json")
+        # Pending merge was already canceled, interrupted before pause comment, ticket #94 is now blocked by #99
+        snap["tickets"].append(
+            {
+                "id": "#99",
+                "title": "New blocker",
+                "state": "open",
+                "dependencies": [],
+                "linked_prs": [],
+                "comments": [],
+            }
+        )
+        snap["tickets"][1]["dependencies"].append("#99")
+        snap["tickets"][1]["linked_prs"][0]["merge_request"]["pending"] = False
+        # Add a second open PR and point merge_intent at #109 to verify PR/head match & order invariance
+        snap["tickets"][1]["linked_prs"].append(
+            {
+                "id": "#109",
+                "state": "open",
+                "base": "master",
+                "head": "b9",
+                "merged": False,
+                "link_verified": True,
+            }
+        )
+        snap["tickets"][1]["comments"][0]["pr"] = "#109"
+        snap["tickets"][1]["comments"][0]["head"] = "b9"
+
+        res1 = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        out1 = json.loads(res1.stdout)
+        self.assertEqual(out1["action"], "pause")
+        self.assertEqual(out1["ticket"], "#94")
+        self.assertEqual(out1["pr"], "#109")
+        self.assertEqual(out1["head"], "b9")
+        self.assertEqual(out1["reason"], "interrupted_merge_ticket_blocked")
+
+        snap_rev = copy.deepcopy(snap)
+        snap_rev["tickets"][1]["linked_prs"].reverse()
+        res2 = self.run_planner(self.write_snapshot(snap_rev))
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertEqual(res1.stdout, res2.stdout)
+
+    def test_blocking_notes_unknown_ci_unbound_deferred_merge_open_after_merge_and_stdin(self):
+        # Ticket open after confirmed merge
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["linked_prs"][0]["merged"] = True
+        snap["tickets"][1]["linked_prs"][0]["state"] = "closed"
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["reason"], "ticket_open_after_confirmed_merge")
+
+        # Blocking notes on PASS+NOTES
+        snap = self.load_fixture("resume-open-pr.json")
+        snap["tickets"][1]["comments"] = [
+            {
+                "id": "c-v-block",
+                "author": "deliver-spec-bot",
+                "spec": "#88",
+                "ticket": "#94",
+                "pr": "#105",
+                "kind": "verification",
+                "head": "b1",
+                "verdict": "PASS+NOTES",
+                "blocking_notes": True,
+                "verifier_isolated": True,
+            }
+        ]
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(json.loads(res.stdout)["reason"], "verification_blocking_notes")
+
+        # Unknown CI status pauses
+        snap["tickets"][1]["comments"][0]["blocking_notes"] = False
+        snap["tickets"][1]["linked_prs"][0]["ci"] = {"head": "b1", "status": "unknown"}
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(json.loads(res.stdout)["reason"], "ci_status_unknown")
+
+        # Deferred merge not bound to head pauses
+        snap["tickets"][1]["linked_prs"][0]["ci"] = {"head": "b1", "status": "green"}
+        snap["harness"]["deferred_merge_bound_to_head"] = False
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(json.loads(res.stdout)["reason"], "deferred_merge_not_bound_to_head")
+
+        # Stdin ('-') input works cleanly
+        proc = subprocess.run(
+            [sys.executable, str(PLANNER), "-", "--json"],
+            input=json.dumps(self.load_fixture("resume-open-pr.json")),
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["action"], "verify_pr")
+
+
+if __name__ == "__main__":
+    unittest.main()
