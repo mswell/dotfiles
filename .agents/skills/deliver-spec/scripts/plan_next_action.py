@@ -381,7 +381,6 @@ def analyze_records(snapshot, ticket):
             )
 
     return {
-        "comments": comments,
         "conflicts": sorted(set(conflicts)),
         "reservations": reservations,
         "outcomes": outcomes,
@@ -1261,13 +1260,21 @@ def plan_next_action(snapshot):
                 evidence=[f"Orchestration records for ticket {tid} could not be read reliably"],
                 unlock_condition=f"Restore read access to GitHub comments on ticket {tid} and its linked PRs.",
             )
+        open_prs_for_ticket = sorted(
+            [pr for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")],
+            key=lambda p: natural_key(p.get("id") or ""),
+        )
         if rec["conflicts"]:
+            target = open_prs_for_ticket[0] if len(open_prs_for_ticket) == 1 else {}
+            if not is_nonempty_str(target.get("id")) or target.get("link_verified") is False:
+                target = {}
             return build_decision(
                 snapshot,
                 "pause",
                 "conflicting_orchestration_records",
                 ticket=tid,
-                pr=rec["comments"][0].get("pr") if rec["comments"] else None,
+                pr=target.get("id"),
+                head=target.get("head"),
                 attempts_used=rec["attempts_used"],
                 evidence=rec["conflicts"],
                 unlock_condition=f"Reconcile conflicting orchestration records on ticket {tid} before resuming.",
@@ -1310,10 +1317,6 @@ def plan_next_action(snapshot):
                 unlock_condition=blocked.get("unlock_condition")
                 or f"Resolve the blocked delivery outcome on ticket {tid} before resuming.",
             )
-        open_prs_for_ticket = sorted(
-            [pr for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")],
-            key=lambda p: natural_key(p.get("id") or ""),
-        )
         unresolved_merge_intents = [
             mi for mi in rec["merge_intents"] if mi.get("resolved", False) is not True
         ]

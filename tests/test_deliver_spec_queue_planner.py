@@ -649,11 +649,35 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
                 self.assertEqual(out["attempts_used"], 1)
                 if expected == "pause":
                     self.assertEqual(out["reason"], "conflicting_orchestration_records")
+                    self.assertEqual(out["pause_target"], "pr")
+                    self.assertEqual((out["pr"], out["head"]), ("#105", "b1"))
                     self.assertIsNone(out["next_attempt"])
                     self.assertTrue(out["unlock_condition"])
                     self.assertTrue(any(pr["id"] in e and reported_pr in e for e in out["evidence"]))
                 else:
                     self.assertEqual(out["next_attempt"], 2)
+
+    def test_correction_conflict_pauses_on_ticket_without_one_identifiable_open_pr(self):
+        for state in ("open", "closed"):
+            with self.subTest(state=state):
+                snap = self.paused_after_one_reservation(1)
+                ticket = snap["tickets"][1]
+                ticket["linked_prs"][0]["state"] = state
+                ticket["linked_prs"].append({
+                    "id": "#102", "state": state, "base": "master", "merged": False, "head": "b2",
+                })
+                outcome = next(c for c in ticket["comments"] if c["kind"] == "correction_outcome")
+                outcome["pr"] = "#102"
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], "pause")
+                self.assertEqual(out["pause_target"], "ticket")
+                self.assertEqual(out["ticket"], "#94")
+                self.assertIsNone(out["pr"])
+                self.assertIsNone(out["head"])
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertIsNone(out["next_attempt"])
 
     def test_interrupted_second_attempt_that_pushed_b3_verifies_b3_keeping_two_attempts(self):
         snap = self.load_fixture("two-corrections-exhausted.json")
