@@ -18,6 +18,11 @@ If you implemented this patch, hand the issue and PR to a fresh verifier; if a f
    Record the selection and the comparison result, including after a reload when persistence is claimed.
    A matching filename, URL, size or success status alone cannot establish file identity.
    Report a proven mismatch as `FAIL` and unresolved identity as `INCONCLUSIVE`.
+   When the package includes documentation, check its links from a clean installation of each available revision.
+   Resolve relative links from the installed document and confirm that the linked files and referenced sections are available to the consumer.
+   Keep the source checkout out of the lookup path.
+   Record the document, link, resolved destination and before/after result for broken links.
+   Apply the verdict criteria below, distinguishing a pre-existing gap from a regression or an unmet packaging requirement.
 5. Check that the PR still points at the revisions assessed. If it moved, rerun the affected comparisons or mark the verdict stale. Leave author changes to the author and the merge decision to the team lead.
 
 Return the scenario, revisions, before/after results, commands or evidence, outstanding checks and one verdict:
