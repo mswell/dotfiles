@@ -44,8 +44,9 @@ Quando houver trabalho assíncrono, o revisor segue cancelamento, repetição e 
 O revisor devolve os achados à sessão de entrega sem editar o patch, publicar comentários ou substituir o aceite independente de `verify-pr`; a sessão de entrega verifica as conclusões, corrige o que estiver no escopo e roda novamente os testes afetados antes de devolver a entrega ou publicar o PR.
 Você também pode chamar `/team-code-review` separadamente para revisar um diff, uma branch ou um PR. [Skill de revisão do time](../../.agents/skills/team-code-review/SKILL.md)
 
-Em `verify-pr`, outra sessão recebe a issue e o PR, compara o mesmo cenário na base comum e no head e relata o esperado e o observado.
-Os pareceres possíveis são `PASS`, `PASS+NOTES`, `FAIL` e `INCONCLUSIVE`.
+Em `verify-pr`, outra sessão recebe a issue e o PR, registra o cenário antes de ler a receita do autor quando separável, descobre e executa verificadores locais documentados dentro do escopo autorizado (ou segue o procedimento manual equivalente) sem herdar as premissas do autor, e compara o mesmo cenário na base comum e no head distinguindo o efeito do patch do risco de integração com a base avançada (com integração candidata isolada quando disponível).
+Os pareceres possíveis são `PASS`, `PASS+NOTES`, `FAIL` e `INCONCLUSIVE`; lacunas essenciais geram `INCONCLUSIVE` e qualquer alteração de revisão invalida o parecer.
+Para a fixture executável offline de relatórios A/B com referência independente, use `.agents/skills/verify-pr/scripts/verify_ab_reports.py` (com `tests/fixtures/verify-pr/ab_reports_fixture.py`).
 O parecer distingue resultados reproduzidos pelo verificador daqueles informados pelo autor ou pela CI.
 
 Em `deliver-spec`, o orquestrador lê uma issue pai/spec no GitHub e executa seus tickets abertos um por vez, respeitando as dependências declaradas.
