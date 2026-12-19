@@ -1,0 +1,106 @@
+{
+  "spec": "#88",
+  "window": {
+    "label": "spec-88-round-1",
+    "start": "2026-12-01T00:00:00Z",
+    "end": "2026-12-10T00:00:00Z",
+    "status": "complete"
+  },
+  "orchestration_identities": ["deliver-spec-bot"],
+  "tickets": [
+    {
+      "id": "#90",
+      "accepted": true,
+      "accepted_revision": "rev-90-a",
+      "duration": {"value": 600, "unit": "seconds"}
+    },
+    {
+      "id": "#91",
+      "accepted": true,
+      "accepted_revision": "rev-91-a",
+      "duration": {"value": 900, "unit": "seconds"}
+    },
+    {
+      "id": "#92",
+      "accepted": false,
+      "accepted_revision": null,
+      "duration": {"value": 1200, "unit": "seconds"}
+    }
+  ],
+  "entries": [
+    {
+      "id": "v-90-1",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#90",
+      "pr": "#101",
+      "revision": "rev-90-a",
+      "stage": "verification",
+      "attempt": 0,
+      "verdict": "PASS",
+      "blocking": false,
+      "evidence": "verify-pr passed on rev-90-a"
+    },
+    {
+      "id": "v-91-1",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#91",
+      "pr": "#102",
+      "revision": "rev-91-a",
+      "stage": "verification",
+      "attempt": 0,
+      "verdict": "PASS+NOTES",
+      "blocking": false,
+      "evidence": "verify-pr passed with nonblocking notes on rev-91-a"
+    },
+    {
+      "id": "v-92-1",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#92",
+      "pr": "#103",
+      "revision": "rev-92-a",
+      "stage": "verification",
+      "attempt": 0,
+      "verdict": "FAIL",
+      "failure_class": "ab_report_download_ignores_persisted_selection",
+      "evidence": "verify_ab_reports.py failed on rev-92-a: persisted selection A downloaded B"
+    },
+    {
+      "id": "cr-92-1",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#92",
+      "pr": "#103",
+      "revision": "rev-92-a",
+      "stage": "correction_reservation",
+      "attempt": 1,
+      "evidence": "Reserved attempt 1 before session interruption; child never executed"
+    },
+    {
+      "id": "p-92-1",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#92",
+      "pr": "#103",
+      "revision": "rev-92-a",
+      "stage": "pause",
+      "human_intervention": true,
+      "evidence": "Paused to reconcile interrupted reservation on #92"
+    }
+  ],
+  "follow_ups": [
+    {
+      "id": "fw-90-partial",
+      "spec": "#88",
+      "ticket": "#90",
+      "journey_id": "J1-ab-download",
+      "revision": "rev-90-a",
+      "window_start": "2026-12-10T00:00:00Z",
+      "window_end": "2026-12-17T00:00:00Z",
+      "window_status": "partial",
+      "regressions": []
+    }
+  ]
+}

@@ -236,3 +236,15 @@ Omit destinations without approved changes.
 Before writing or publishing on a retry, check for an existing matching learning branch or PR for this spec and approved change.
 Resume attributable work, avoid duplicate changes, and preserve ambiguous or unrelated work for the user to reconcile.
 Report the PR URLs, copy sync results, and any remaining steps if application is partially blocked.
+
+## Summarize rework metrics and post-acceptance regressions
+
+Produce a reproducible, read-only summary from the reconstructed dossier and explicitly provided post-acceptance feedback, keeping delivery outcome strictly separate from observed post-acceptance effect.
+Report numerator, denominator, window, and coverage for first-pass acceptance, inconclusive verdicts, executed corrections, human intervention, and recurrence; separate interrupted correction reservations from executed corrections, handle zero denominators cleanly without dividing by zero, and compute time and cost per acceptance only when units and data are sufficient (otherwise report `unknown` with an explicit reason).
+Link post-acceptance regressions to journeys and revisions only when supporting evidence is present, distinguish `no_follow_up_recorded` from `zero_regressions`, deduplicate repeated events across restarts, and count only completed follow-up windows in the escape rate (excluding partial windows).
+Never access production, collect external telemetry, dispatch tasks, or publish metrics by default; keep the report local or strictly within already authorized sharing scope, omitting private data.
+
+To generate this summary reproducibly in read-only mode, run `python3 <skill-directory>/scripts/summarize_metrics.py <metrics_input.json> [--json]` using the [bundled summarizer](scripts/summarize_metrics.py).
+- **Input**: `spec`, optional `window` (`label`, `start`, `end`, `status`), optional `orchestration_identities`, optional `sharing_scope` (`mode`: `local_only` or `authorized_scope`, `authorized_targets`, `publish_by_default`), `tickets` (`id`, `accepted`, `accepted_revision`, optional `duration` and `cost` objects with `value` and `unit`), `entries` (attributable dossier events), and `follow_ups` (explicitly provided post-acceptance windows with `id`, `ticket`, `journey_id`, `revision`, `window_start`, `window_end`, `window_status`, and `regressions`).
+- **Output**: `mode` (`read_only`), `production_access` (`false`), `external_telemetry_collected` (`false`), `tasks_dispatched` (`[]`), `published_destinations` (`[]`), `side_effects_executed` (`[]`), `sharing`, `safety`, `hygiene`, `counts`, `deduplication`, `delivery_outcome` (rework ratios, separated `interrupted_reservations`, and guarded `time_per_acceptance` / `cost_per_acceptance`), and `post_acceptance_effect` (`follow_up_recorded`, `follow_up_status`, `completed_windows_count`, `excluded_partial_windows`, `escape_rate`, and linked `regressions`).
+

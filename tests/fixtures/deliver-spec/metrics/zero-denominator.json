@@ -1,0 +1,13 @@
+{
+  "spec": "#88",
+  "window": {
+    "label": "empty-window",
+    "start": "2026-12-01T00:00:00Z",
+    "end": "2026-12-02T00:00:00Z",
+    "status": "complete"
+  },
+  "orchestration_identities": ["deliver-spec-bot"],
+  "tickets": [],
+  "entries": [],
+  "follow_ups": []
+}

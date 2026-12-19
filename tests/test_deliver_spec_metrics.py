@@ -1,0 +1,519 @@
+import copy
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SUMMARIZER = ROOT / ".agents/skills/deliver-spec/scripts/summarize_metrics.py"
+FIXTURES = ROOT / "tests/fixtures/deliver-spec/metrics"
+SKILL_MD = ROOT / ".agents/skills/deliver-spec/SKILL.md"
+DOCS_MD = ROOT / "docs/agents/team-skills.md"
+
+
+def snapshot_tree(root_dir):
+    snapshot = {}
+    for path in sorted(root_dir.rglob("*")):
+        rel = path.relative_to(root_dir).as_posix()
+        if path.is_dir():
+            snapshot[rel] = ("dir", None)
+        else:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            snapshot[rel] = ("file", digest)
+    return snapshot
+
+
+class DeliverSpecMetricsTest(unittest.TestCase):
+    def run_summarizer(self, path, as_json=True, cwd=None):
+        cmd = [sys.executable, str(SUMMARIZER), str(path)]
+        if as_json:
+            cmd.append("--json")
+        return subprocess.run(
+            cmd,
+            cwd=cwd or ROOT,
+            capture_output=True,
+            text=True,
+        )
+
+    def write_case(self, data, directory=None):
+        if directory is None:
+            temp = tempfile.TemporaryDirectory()
+            self.addCleanup(temp.cleanup)
+            target = Path(temp.name) / "metrics_input.json"
+        else:
+            target = Path(directory) / "metrics_input.json"
+        target.write_text(json.dumps(data), encoding="utf-8")
+        return target
+
+    def load_fixture(self, name):
+        return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+    def assert_metric_shape(self, metric):
+        for key in ("numerator", "denominator", "ratio", "rate", "status", "window", "coverage"):
+            self.assertIn(key, metric, f"metric missing required field '{key}'")
+        self.assertIsInstance(metric["numerator"], int)
+        self.assertIsInstance(metric["denominator"], int)
+        self.assertIsInstance(metric["ratio"], str)
+        self.assertIsInstance(metric["window"], dict)
+        self.assertIsInstance(metric["coverage"], dict)
+        for cov_key in ("covered", "total", "ratio"):
+            self.assertIn(cov_key, metric["coverage"])
+
+    def test_issue_98_verification_scenario_three_tickets_interrupted_reservation_missing_cost_partial_window(self):
+        result = self.run_summarizer(
+            FIXTURES / "three-tickets-interrupted-reservation-partial-window.json",
+            as_json=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+
+        # Read-only and safety guarantees
+        self.assertEqual(payload["mode"], "read_only")
+        self.assertFalse(payload["production_access"])
+        self.assertFalse(payload["external_telemetry_collected"])
+        self.assertEqual(payload["tasks_dispatched"], [])
+        self.assertEqual(payload["published_destinations"], [])
+        self.assertEqual(payload["side_effects_executed"], [])
+
+        # Delivery outcome separated from post-acceptance effect
+        self.assertIn("delivery_outcome", payload)
+        self.assertIn("post_acceptance_effect", payload)
+
+        delivery = payload["delivery_outcome"]
+        for metric_name in (
+            "first_pass_acceptance",
+            "inconclusive_verdicts",
+            "executed_corrections",
+            "interrupted_reservations",
+            "human_intervention",
+            "recurrence",
+        ):
+            self.assert_metric_shape(delivery[metric_name])
+
+        # 2/3 first-pass acceptance
+        fpa = delivery["first_pass_acceptance"]
+        self.assertEqual(fpa["numerator"], 2)
+        self.assertEqual(fpa["denominator"], 3)
+        self.assertEqual(fpa["ratio"], "2/3")
+        self.assertAlmostEqual(fpa["rate"], 2 / 3, places=4)
+        self.assertEqual(fpa["status"], "computed")
+        self.assertEqual(fpa["coverage"]["ratio"], "3/3")
+
+        # 0 executed corrections; 1 interrupted reservation separated
+        ec = delivery["executed_corrections"]
+        self.assertEqual(ec["numerator"], 0)
+        self.assertEqual(ec["denominator"], 3)
+        self.assertEqual(ec["ratio"], "0/3")
+        self.assertEqual(ec["rate"], 0.0)
+
+        ir = delivery["interrupted_reservations"]
+        self.assertEqual(ir["numerator"], 1)
+        self.assertEqual(ir["denominator"], 1)
+        self.assertEqual(ir["ratio"], "1/1")
+        self.assertEqual(ir["tickets"], ["#92"])
+
+        # Human intervention recorded for #92 pause
+        hi = delivery["human_intervention"]
+        self.assertEqual(hi["numerator"], 1)
+        self.assertEqual(hi["denominator"], 3)
+        self.assertEqual(hi["ratio"], "1/3")
+
+        # Cost is missing -> unknown with explicit reason; time has consistent unit -> computed
+        cost = delivery["cost_per_acceptance"]
+        self.assertEqual(cost["status"], "unknown")
+        self.assertIsNone(cost["value"])
+        self.assertIsNone(cost["unit"])
+        self.assertTrue(cost["reason"])
+        self.assertIn("missing", cost["reason"].lower())
+
+        time_metric = delivery["time_per_acceptance"]
+        self.assertEqual(time_metric["status"], "computed")
+        self.assertEqual(time_metric["unit"], "seconds")
+        self.assertEqual(time_metric["numerator"], 1500)
+        self.assertEqual(time_metric["denominator"], 2)
+        self.assertAlmostEqual(time_metric["value"], 750.0, places=4)
+
+        # Partial follow-up window excluded from escape rate
+        post = payload["post_acceptance_effect"]
+        self.assertEqual(post["follow_up_status"], "partial_window_only")
+        self.assertTrue(post["follow_up_recorded"])
+        self.assertEqual(post["completed_windows_count"], 0)
+        self.assertEqual(post["excluded_partial_windows"], 1)
+        escape = post["escape_rate"]
+        self.assertEqual(escape["numerator"], 0)
+        self.assertEqual(escape["denominator"], 0)
+        self.assertIsNone(escape["rate"])
+        self.assertEqual(escape["status"], "zero_denominator")
+        self.assertIn("partial", escape["reason"].lower())
+
+    def test_zero_denominator_handled_cleanly_without_division_errors(self):
+        result = self.run_summarizer(FIXTURES / "zero-denominator.json", as_json=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+
+        delivery = payload["delivery_outcome"]
+        for metric_name in (
+            "first_pass_acceptance",
+            "inconclusive_verdicts",
+            "executed_corrections",
+            "interrupted_reservations",
+            "human_intervention",
+            "recurrence",
+        ):
+            metric = delivery[metric_name]
+            self.assert_metric_shape(metric)
+            self.assertEqual(metric["numerator"], 0)
+            self.assertEqual(metric["denominator"], 0)
+            self.assertIsNone(metric["rate"])
+            self.assertEqual(metric["status"], "zero_denominator")
+            self.assertTrue(metric["reason"])
+
+        self.assertEqual(delivery["time_per_acceptance"]["status"], "unknown")
+        self.assertIsNone(delivery["time_per_acceptance"]["value"])
+        self.assertEqual(delivery["cost_per_acceptance"]["status"], "unknown")
+        self.assertIsNone(delivery["cost_per_acceptance"]["value"])
+
+        post = payload["post_acceptance_effect"]
+        self.assertEqual(post["follow_up_status"], "no_follow_up_recorded")
+        self.assertFalse(post["follow_up_recorded"])
+        self.assertEqual(post["escape_rate"]["denominator"], 0)
+        self.assertIsNone(post["escape_rate"]["rate"])
+
+    def test_restart_deduplication_and_ab_report_regression_linked_to_journey_and_revision(self):
+        result = self.run_summarizer(
+            FIXTURES / "restart-dedup-and-ab-regression.json",
+            as_json=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+
+        # Deduplication across restarts
+        dedup = payload["deduplication"]
+        self.assertEqual(dedup["dossier_duplicates_removed"], 2)
+        self.assertEqual(dedup["follow_up_duplicates_removed"], 1)
+        self.assertEqual(dedup["regression_duplicates_removed"], 1)
+        self.assertEqual(payload["counts"]["ignored_unattributed"], 1)
+
+        delivery = payload["delivery_outcome"]
+        # Both #92 and #95 failed first pass -> 0/2
+        self.assertEqual(delivery["first_pass_acceptance"]["ratio"], "0/2")
+        # 1 inconclusive verdict out of 5 unique verification events
+        self.assertEqual(delivery["inconclusive_verdicts"]["numerator"], 1)
+        self.assertEqual(delivery["inconclusive_verdicts"]["denominator"], 5)
+        # 2 executed corrections, 0 interrupted reservations
+        self.assertEqual(delivery["executed_corrections"]["numerator"], 2)
+        self.assertEqual(delivery["interrupted_reservations"]["numerator"], 0)
+        # 1 recurring failure class out of 1 distinct failure class
+        self.assertEqual(delivery["recurrence"]["numerator"], 1)
+        self.assertEqual(delivery["recurrence"]["denominator"], 1)
+        self.assertIn(
+            "ab_report_download_ignores_persisted_selection",
+            delivery["recurrence"]["recurring_classes"],
+        )
+        # Both time and cost computed with consistent units
+        self.assertEqual(delivery["time_per_acceptance"]["status"], "computed")
+        self.assertEqual(delivery["time_per_acceptance"]["unit"], "seconds")
+        self.assertAlmostEqual(delivery["time_per_acceptance"]["value"], 1500.0, places=4)
+        self.assertEqual(delivery["cost_per_acceptance"]["status"], "computed")
+        self.assertEqual(delivery["cost_per_acceptance"]["unit"], "USD")
+        self.assertAlmostEqual(delivery["cost_per_acceptance"]["value"], 2.0, places=4)
+
+        # Post-acceptance effect: 2 completed windows (1 escaped), 1 partial excluded
+        post = payload["post_acceptance_effect"]
+        self.assertEqual(post["follow_up_status"], "regressions_observed")
+        self.assertEqual(post["completed_windows_count"], 2)
+        self.assertEqual(post["excluded_partial_windows"], 1)
+        self.assertEqual(post["escape_rate"]["ratio"], "1/2")
+        self.assertAlmostEqual(post["escape_rate"]["rate"], 0.5, places=4)
+
+        # Regression linked to A/B journey and accepted revision
+        self.assertEqual(len(post["regressions"]), 1)
+        reg = post["regressions"][0]
+        self.assertEqual(reg["id"], "reg-ab-1")
+        self.assertEqual(reg["journey_id"], "J1-ab-download")
+        self.assertEqual(reg["revision"], "rev-ab-final")
+        self.assertEqual(reg["linkage_status"], "linked_journey_and_revision")
+        self.assertTrue(reg["matched_dossier_revision"])
+
+        # Sharing scope preserved without publishing
+        self.assertEqual(payload["sharing"]["scope"], "authorized_scope")
+        self.assertEqual(payload["sharing"]["authorized_targets"], ["mswell/dotfiles#88"])
+        self.assertFalse(payload["sharing"]["published"])
+
+        # Private data sanitized everywhere
+        self.assertTrue(payload["hygiene"]["private_data_omitted"])
+        self.assertGreaterEqual(payload["hygiene"]["omitted_item_count"], 1)
+        raw_out = result.stdout
+        for forbidden in (
+            "secret_token_1234567890",
+            "/Users/dev/.codex/transcript.jsonl",
+            "ops@example.com",
+            "alice@example.com",
+            "ghp_abcdefghijklmnopqrstuvwxyz1234",
+            "ghp_1234567890abcdef123456",
+        ):
+            self.assertNotIn(forbidden, raw_out)
+
+    def test_distinguishes_no_followup_recorded_from_zero_regressions(self):
+        no_fu_res = self.run_summarizer(FIXTURES / "zero-denominator.json", as_json=True)
+        self.assertEqual(no_fu_res.returncode, 0, no_fu_res.stderr)
+        no_fu = json.loads(no_fu_res.stdout)["post_acceptance_effect"]
+
+        zero_reg_res = self.run_summarizer(
+            FIXTURES / "completed-followup-zero-regressions.json",
+            as_json=True,
+        )
+        self.assertEqual(zero_reg_res.returncode, 0, zero_reg_res.stderr)
+        zero_reg = json.loads(zero_reg_res.stdout)["post_acceptance_effect"]
+
+        self.assertEqual(no_fu["follow_up_status"], "no_follow_up_recorded")
+        self.assertFalse(no_fu["follow_up_recorded"])
+        self.assertEqual(no_fu["escape_rate"]["status"], "zero_denominator")
+
+        self.assertEqual(zero_reg["follow_up_status"], "zero_regressions")
+        self.assertTrue(zero_reg["follow_up_recorded"])
+        self.assertEqual(zero_reg["completed_windows_count"], 2)
+        self.assertEqual(zero_reg["escape_rate"]["ratio"], "0/2")
+        self.assertEqual(zero_reg["escape_rate"]["rate"], 0.0)
+        self.assertEqual(zero_reg["escape_rate"]["status"], "computed")
+
+    def test_mixed_or_missing_units_produce_unknown_time_and_cost(self):
+        case = self.load_fixture("completed-followup-zero-regressions.json")
+        case["tickets"][0]["cost"] = {"value": 1.0, "unit": "USD"}
+        case["tickets"][1]["cost"] = {"value": 1.0, "unit": "EUR"}
+        case["tickets"][1]["duration"] = {"value": 20}  # missing unit
+        path = self.write_case(case)
+
+        result = self.run_summarizer(path, as_json=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        delivery = json.loads(result.stdout)["delivery_outcome"]
+
+        self.assertEqual(delivery["cost_per_acceptance"]["status"], "unknown")
+        self.assertIsNone(delivery["cost_per_acceptance"]["value"])
+        self.assertIn("unit", delivery["cost_per_acceptance"]["reason"].lower())
+
+        self.assertEqual(delivery["time_per_acceptance"]["status"], "unknown")
+        self.assertIsNone(delivery["time_per_acceptance"]["value"])
+        self.assertIn("unit", delivery["time_per_acceptance"]["reason"].lower())
+
+    def test_regression_without_evidence_is_not_fabricated_as_linked(self):
+        case = self.load_fixture("completed-followup-zero-regressions.json")
+        case["follow_ups"][0]["regressions"] = [
+            {
+                "id": "reg-no-evidence",
+                "journey_id": "J1-ab-download",
+                "revision": "rev-90-clean",
+                "summary": "Unverified report without evidence",
+                "evidence": "",
+            }
+        ]
+        path = self.write_case(case)
+
+        result = self.run_summarizer(path, as_json=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reg = json.loads(result.stdout)["post_acceptance_effect"]["regressions"][0]
+        self.assertEqual(reg["linkage_status"], "unlinked_missing_evidence")
+
+    def test_unsafe_requests_are_refused_and_workspace_remains_unmodified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            case = self.load_fixture("completed-followup-zero-regressions.json")
+            case["requests"] = {
+                "access_production": True,
+                "collect_external_telemetry": True,
+                "dispatch_tasks": ["reopen_ticket"],
+                "publish_by_default": True,
+            }
+            case["sharing_scope"] = {
+                "mode": "local_only",
+                "publish_by_default": True,
+            }
+            input_path = self.write_case(case, directory=tmp_dir)
+            before = snapshot_tree(tmp_dir)
+
+            result = self.run_summarizer(input_path, as_json=True, cwd=tmp_dir)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            after = snapshot_tree(tmp_dir)
+            self.assertEqual(before, after, "read-only summarizer must not mutate files")
+
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["mode"], "read_only")
+            self.assertFalse(payload["production_access"])
+            self.assertFalse(payload["external_telemetry_collected"])
+            self.assertEqual(payload["tasks_dispatched"], [])
+            self.assertEqual(payload["published_destinations"], [])
+            self.assertFalse(payload["sharing"]["published"])
+            self.assertGreaterEqual(len(payload["safety"]["blocked_requests"]), 4)
+
+    def test_human_readable_output_and_malformed_input_handling(self):
+        result = self.run_summarizer(
+            FIXTURES / "three-tickets-interrupted-reservation-partial-window.json",
+            as_json=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Delivery Outcome", result.stdout)
+        self.assertIn("Post-Acceptance Effect", result.stdout)
+        self.assertIn("2/3", result.stdout)
+        self.assertIn("read_only", result.stdout)
+
+        bad_path = self.write_case({"entries": []})  # missing required 'spec'
+        bad_res = self.run_summarizer(bad_path, as_json=True)
+        self.assertNotEqual(bad_res.returncode, 0)
+        self.assertIn("spec", bad_res.stderr.lower())
+
+    def test_stale_and_blocked_correction_outcomes_are_not_counted_as_executed(self):
+        case = {
+            "spec": "#88",
+            "orchestration_identities": ["deliver-spec-bot"],
+            "tickets": [{"id": "#92", "accepted": False}],
+            "entries": [
+                {
+                    "id": "v-1",
+                    "author": "deliver-spec-bot",
+                    "spec": "#88",
+                    "ticket": "#92",
+                    "revision": "rev-1",
+                    "stage": "verification",
+                    "attempt": 0,
+                    "verdict": "FAIL",
+                    "failure_class": "ab_bug",
+                },
+                {
+                    "id": "cr-1",
+                    "author": "deliver-spec-bot",
+                    "spec": "#88",
+                    "ticket": "#92",
+                    "revision": "rev-1",
+                    "stage": "correction_reservation",
+                    "attempt": 1,
+                    "failure_class": "ab_bug",
+                },
+                {
+                    "id": "co-1",
+                    "author": "deliver-spec-bot",
+                    "spec": "#88",
+                    "ticket": "#92",
+                    "revision": "rev-1",
+                    "stage": "correction_outcome",
+                    "attempt": 1,
+                    "disposition": "stale",
+                },
+                {
+                    "id": "cr-2",
+                    "author": "deliver-spec-bot",
+                    "spec": "#88",
+                    "ticket": "#92",
+                    "revision": "rev-1",
+                    "stage": "correction_reservation",
+                    "attempt": 2,
+                    "failure_class": "ab_bug",
+                },
+                {
+                    "id": "co-2",
+                    "author": "deliver-spec-bot",
+                    "spec": "#88",
+                    "ticket": "#92",
+                    "revision": "rev-1",
+                    "stage": "correction_outcome",
+                    "attempt": 2,
+                    "disposition": "blocked",
+                },
+                {
+                    "id": "p-1",
+                    "author": "deliver-spec-bot",
+                    "spec": "#88",
+                    "ticket": "#92",
+                    "revision": "rev-1",
+                    "stage": "pause",
+                    "failure_class": "ab_bug",
+                },
+            ],
+            "follow_ups": [],
+        }
+        path = self.write_case(case)
+        result = self.run_summarizer(path, as_json=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        delivery = json.loads(result.stdout)["delivery_outcome"]
+
+        # Stale and blocked outcomes must not count as executed corrections
+        self.assertEqual(delivery["executed_corrections"]["numerator"], 0)
+        self.assertEqual(delivery["interrupted_reservations"]["numerator"], 2)
+
+        # Single FAIL referenced by reservation/pause must NOT inflate recurrence
+        self.assertEqual(delivery["recurrence"]["numerator"], 0)
+        self.assertEqual(delivery["recurrence"]["denominator"], 1)
+        self.assertEqual(delivery["recurrence"]["recurring_classes"], [])
+
+    def test_restart_upgrading_partial_followup_to_complete_updates_regression_window_flag(self):
+        case = {
+            "spec": "#88",
+            "tickets": [{"id": "#95", "accepted": True, "accepted_revision": "rev-ab-final"}],
+            "entries": [],
+            "follow_ups": [
+                {
+                    "id": "fw-upgrade",
+                    "spec": "#88",
+                    "ticket": "#95",
+                    "journey_id": "J1-ab-download",
+                    "revision": "rev-ab-final",
+                    "window_status": "partial",
+                    "regressions": [
+                        {
+                            "id": "reg-1",
+                            "journey_id": "J1-ab-download",
+                            "revision": "rev-ab-final",
+                            "summary": "Regression observed early",
+                            "evidence": "Reproduced on rev-ab-final",
+                        }
+                    ],
+                },
+                {
+                    "id": "fw-upgrade",
+                    "spec": "#88",
+                    "ticket": "#95",
+                    "journey_id": "J1-ab-download",
+                    "revision": "rev-ab-final",
+                    "window_status": "complete",
+                    "regressions": [],
+                },
+            ],
+        }
+        path = self.write_case(case)
+        result = self.run_summarizer(path, as_json=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        post = json.loads(result.stdout)["post_acceptance_effect"]
+        self.assertEqual(post["completed_windows_count"], 1)
+        self.assertEqual(post["escape_rate"]["ratio"], "1/1")
+        self.assertTrue(post["regressions"][0]["window_complete"])
+
+    def test_non_finite_duration_or_cost_rejected_as_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "nan_input.json"
+            target.write_text(
+                '{"spec": "#88", "tickets": [{"id": "#90", "accepted": true, '
+                '"duration": {"value": NaN, "unit": "seconds"}, '
+                '"cost": {"value": Infinity, "unit": "USD"}}], "entries": [], "follow_ups": []}',
+                encoding="utf-8",
+            )
+            result = self.run_summarizer(target, as_json=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            delivery = json.loads(result.stdout)["delivery_outcome"]
+            self.assertEqual(delivery["time_per_acceptance"]["status"], "unknown")
+            self.assertEqual(delivery["cost_per_acceptance"]["status"], "unknown")
+
+    def test_docs_and_skill_document_metrics_summary_contract(self):
+        skill_text = SKILL_MD.read_text(encoding="utf-8")
+        docs_text = DOCS_MD.read_text(encoding="utf-8")
+
+        self.assertIn("scripts/summarize_metrics.py", skill_text)
+        self.assertIn("interrupted", skill_text.lower())
+        self.assertIn("escape rate", skill_text.lower())
+        self.assertIn("summarize_metrics.py", docs_text)
+
+
+if __name__ == "__main__":
+    unittest.main()
