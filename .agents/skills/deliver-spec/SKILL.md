@@ -41,8 +41,8 @@ For the next unblocked ticket, choose one path:
 - If it is still open after a confirmed merge, or the PR link or base is ambiguous, pause for reconciliation rather than starting duplicate work.
 
 To compute the mechanical next queue decision reproducibly without adding a separate state store, normalize the live GitHub and local-cleanup snapshot into JSON and run `python3 <skill-directory>/scripts/plan_next_action.py <snapshot.json> [--json]` using the [bundled planner](scripts/plan_next_action.py).
-- **Input snapshot**: `spec`, `target_base`, `orchestrator_identity`, `harness` (`verifier_isolation_available`, `deferred_merge_bound_to_head`), `local_state` (`base_synced_to_remote`, `pending_cleanup`), and `tickets` with `id`, `state`, `state_reason`, `dependencies`, `external_dependencies`, `linked_prs` (`id`, `state`, `base`, `head`, `merged`, `merged_head`, `link_verified`, `merge_request`, `ci`), and attributable `comments` (`merge_intent`, `pause`, `delivery_outcome`, `verification`, `correction_reservation`, `correction_outcome`).
-- **Output decision**: `mode` (`read_only`), `live_recheck_required` (`true`), proposed `action` (`cancel_pending_merge`, `wait_for_merge`, `pause`, `sync_and_cleanup`, `sync_base`, `deliver_ticket`, `verify_pr`, `wait_for_ci`, `correct_pr`, `merge_pr`, or `complete_spec`), `ticket`, `pr`, `head`, `attempts_used`, `next_attempt`, `reason`, `evidence`, and `unlock_condition` when applicable.
+- **Input snapshot**: `spec`, `target_base`, `orchestrator_identity`, `harness` (`verifier_isolation_available`, `deferred_merge_bound_to_head`), `local_state` (`base_synced_to_remote`, `base_head`, `pending_cleanup`), optional `invocation` (`partial_reflection_requested`), optional `transversal_acceptance` (`journeys` with `id`, `criteria`, `completing_ticket`, `candidate_exercisable`; and attributable `parent_comments` for `spec_verification` and parent `pause`), and `tickets` with `id`, `state`, `state_reason`, `dependencies`, `external_dependencies`, `linked_prs` (`id`, `state`, `base`, `head`, `merged`, `merged_head`, `link_verified`, `merge_request`, `ci`), and attributable `comments` (`merge_intent`, `pause`, `delivery_outcome`, `verification`, `spec_verification`, `correction_reservation`, `correction_outcome`).
+- **Output decision**: `mode` (`read_only`), `live_recheck_required` (`true`), proposed `action` (`cancel_pending_merge`, `wait_for_merge`, `pause`, `sync_and_cleanup`, `sync_base`, `deliver_ticket`, `verify_pr`, `verify_spec_candidate`, `wait_for_ci`, `correct_pr`, `merge_pr`, `verify_spec_final_base`, or `complete_spec`), `ticket`, `pr`, `head`, `attempts_used`, `next_attempt`, `integration_status`, `acceptance_status`, `pause_target`, `reflection_action`, `journeys`, `reproduction`, `prohibited_actions`, `reason`, `evidence`, and `unlock_condition` when applicable.
 - The planner makes no network calls, writes no state, triggers no merges, and cleans no files; always re-read live GitHub state before executing any side effect.
 
 ## Deliver in a fresh session
@@ -77,6 +77,12 @@ For other outcomes, re-read the PR head before acting on the verdict; if it move
 A current `FAIL` goes to [Correct and reverify](#correct-and-reverify).
 For `PASS` or nonblocking `PASS+NOTES`, check CI for that same head: wait on pending checks, correct on confirmed failure, and proceed to auto-merge only on green.
 Pause on blocking notes, missing required evidence, or unknown CI status rather than treating them as retryable failures.
+
+When the open PR completes one or more parent-spec transversal journeys and candidate integration can be exercised, run `verify-spec` in `candidate` mode in a fresh isolated session for only those affected journeys without repeating all per-PR tests.
+Record the candidate `verify-spec` verdict against the exact PR head and current base revision; any PR head change or base movement invalidates prior candidate evidence and requires revalidation.
+A confirmed `FAIL` attributable to the open PR routes through [Correct and reverify](#correct-and-reverify) using the existing two-attempt budget.
+Blocking uncertainty (`INCONCLUSIVE`, missing verifier isolation, blocking notes, or a failure not attributable to the open PR) pauses on the PR without spending an attempt.
+When candidate integration cannot be exercised before merge, proceed with the normal per-PR gates and defer full integrated acceptance to the post-merge final base check.
 
 ## Check visual frame coverage
 
@@ -129,7 +135,8 @@ If the head is unchanged and there is no confirmed delivery result, pause to rec
 Enable auto-merge only when all of the following conditions hold:
 
 - `verify-pr` ran in an isolated child session and returned `PASS` or `PASS+NOTES` with no blocking findings.
-- The PR head still points to the exact revision verified by `verify-pr`.
+- Any affected transversal journeys exercisable on this candidate PR also passed isolated `verify-spec` (`candidate`) for the exact same PR head and current base revision with no blocking findings.
+- The PR head still points to the exact revision verified by `verify-pr` (and candidate `verify-spec` when applicable).
 - CI checks for the verified PR head are green with no failing checks.
 
 Before triggering merge, post and confirm a merge-intent comment with the orchestration identity, spec, ticket, PR and verified head for recovery after restart.
@@ -151,7 +158,8 @@ If the local branch tip differs from the merged PR head, or if base sync, worktr
 Stop delivery, retries, and merge for the round.
 Leave the PR open if it has not already merged; if this loop armed auto-merge, cancel it while the PR is still open and report any cancellation failure.
 Post a structured `deliver-spec` pause comment on the ticket's open PR, or on the ticket issue if no single open PR can be identified.
-Include the spec and ticket, PR and head if known, reason and evidence, automatic attempts used out of two (or explicitly unknown), and the action or decision that unlocks resumption.
+When no single open ticket or PR is attributable (for example, when post-merge `final_base` verification fails or is `INCONCLUSIVE`), persist the structured pause comment on the parent spec issue instead, recording the synced final base revision, tickets integrated, acceptance pending, reproduction, and next action.
+Include the spec and ticket (when applicable), PR and head if known, reason and evidence, automatic attempts used out of two (or explicitly unknown), and the action or decision that unlocks resumption.
 Reuse an equivalent unresolved pause comment rather than duplicating it on each restart.
 Return the comment URL and next step to the user; if GitHub rejects the write or the destination cannot be established, report that explicitly and remain paused.
 Reflect on the dossier through the pause only if the user explicitly requested partial reflection.
@@ -159,9 +167,16 @@ Partial reflection leaves the delivery pause in effect.
 
 ## Complete the spec
 
-After every ticket is closed as completed with a confirmed merge to the intended base, finish the base sync and local cleanup, report the delivered tickets, PR URLs, verdicts, and synced base revision, then automatically [reflect on the run](#reflect-on-the-run).
-On restart, the same completion gate applies to tickets confirmed from GitHub.
-Keep `deliver-issue`, `team-code-review`, and `verify-pr` independent so each remains directly usable outside `deliver-spec`.
+After every ticket is closed as completed with a confirmed merge to the intended base, finish the base sync and local cleanup.
+When the spec defines transversal journeys, launch an isolated `verify-spec` session against the exact synced `final_base` revision before declaring acceptance.
+- Declare spec acceptance, report the delivered tickets, PR URLs, verdicts, and synced base revision, and automatically [reflect on the run](#reflect-on-the-run) only when valid isolated `verify-spec` evidence covers all parent spec criteria on that exact `final_base` revision (`PASS` or nonblocking `PASS+NOTES`).
+- If the target base moves before acceptance is recorded, treat prior `final_base` verdicts (and `final_base` pauses for an older base SHA) as invalidated and revalidate on the new exact base revision.
+- If `final_base` verification returns `FAIL`, `INCONCLUSIVE`, blocking notes, incomplete parent criteria, or lacks verifier isolation, report that tickets are integrated while acceptance remains pending, include the minimal reproduction and next action, and persist the pause on the parent spec issue.
+  Do not reopen closed PRs, consume correction attempts of closed PRs, or revert commits automatically; run partial reflection only if explicitly requested by the user.
+- For a single issue without transversal journeys, preserve the proportional flow: complete the spec and run full reflection directly after the single ticket's isolated verification, confirmed merge, and base sync.
+
+On restart, the same completion and final-base acceptance gates apply to tickets confirmed from GitHub.
+Keep `deliver-issue`, `team-code-review`, `verify-pr`, and `verify-spec` independent so each remains directly usable outside `deliver-spec`.
 
 ## Collect the run dossier
 

@@ -1,0 +1,120 @@
+{
+  "spec": "#88",
+  "target_base": "master",
+  "orchestrator_identity": "deliver-spec-bot",
+  "harness": {
+    "verifier_isolation_available": true,
+    "deferred_merge_bound_to_head": true
+  },
+  "local_state": {
+    "base_synced_to_remote": true,
+    "base_head": "base2",
+    "pending_cleanup": []
+  },
+  "invocation": {
+    "partial_reflection_requested": false
+  },
+  "transversal_acceptance": {
+    "journeys": [
+      {
+        "id": "J-AB-REPORT",
+        "criteria": [
+          "AC-AB-SELECT-A",
+          "AC-AB-DOWNLOAD-A",
+          "AC-AB-SWITCH-B"
+        ],
+        "completing_ticket": "#94",
+        "candidate_exercisable": true
+      }
+    ],
+    "parent_comments": [
+      {
+        "id": "c-spec-fail-base2",
+        "author": "deliver-spec-bot",
+        "spec": "#88",
+        "kind": "spec_verification",
+        "revision_kind": "final_base",
+        "evaluated_revision": "base2",
+        "journeys": [
+          "J-AB-REPORT"
+        ],
+        "criteria_verified": [
+          "AC-AB-SELECT-A",
+          "AC-AB-DOWNLOAD-A",
+          "AC-AB-SWITCH-B"
+        ],
+        "omitted_criteria": [],
+        "verdict": "FAIL",
+        "blocking_notes": false,
+        "verifier_isolated": true,
+        "reproduction": "Select report A while B is latest, reload client, click download -> received SHA-256 of B instead of A on base2",
+        "next_action": "Open a follow-up fix ticket targeting master to wire persisted selection into download endpoint, then rerun verify-spec on the new final base.",
+        "evidence": "Isolated verify-spec failed on final_base@base2 despite green isolated component tests"
+      }
+    ]
+  },
+  "tickets": [
+    {
+      "id": "#89",
+      "title": "Ticket A: persist A/B report selection",
+      "state": "closed",
+      "state_reason": "completed",
+      "dependencies": [],
+      "linked_prs": [
+        {
+          "id": "#100",
+          "state": "closed",
+          "base": "master",
+          "head": "a1",
+          "merged": true,
+          "merged_head": "a1",
+          "link_verified": true
+        }
+      ],
+      "comments": []
+    },
+    {
+      "id": "#94",
+      "title": "Ticket B: wire A/B report download control",
+      "state": "closed",
+      "state_reason": "completed",
+      "dependencies": [
+        "#89"
+      ],
+      "linked_prs": [
+        {
+          "id": "#105",
+          "state": "closed",
+          "base": "master",
+          "head": "b2",
+          "merged": true,
+          "merged_head": "b2",
+          "link_verified": true
+        }
+      ],
+      "comments": [
+        {
+          "id": "c-res-1",
+          "author": "deliver-spec-bot",
+          "spec": "#88",
+          "ticket": "#94",
+          "pr": "#105",
+          "kind": "correction_reservation",
+          "attempt": 1,
+          "input_head": "b1"
+        },
+        {
+          "id": "c-out-1",
+          "author": "deliver-spec-bot",
+          "spec": "#88",
+          "ticket": "#94",
+          "pr": "#105",
+          "kind": "correction_outcome",
+          "attempt": 1,
+          "disposition": "success",
+          "resulting_head": "b2"
+        }
+      ]
+    }
+  ]
+}
