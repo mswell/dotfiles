@@ -1,0 +1,53 @@
+{
+  "spec": "#88",
+  "run_state": "paused",
+  "pause_reason": "final_base_verification_failed",
+  "orchestration_identities": ["deliver-spec-bot"],
+  "invocation": {
+    "partial_reflection_requested": false,
+    "apply_proposals_authorized": false
+  },
+  "environment": {
+    "installed_plugins": []
+  },
+  "entries": [
+    {
+      "id": "e-pause-1",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#96",
+      "pr": "#107",
+      "revision": "rev-p1",
+      "stage": "spec_verification",
+      "verdict": "FAIL",
+      "failure_class": "ab_report_download_ignores_persisted_selection",
+      "impact": "high",
+      "scope": "local_project",
+      "target_artifact": "tests/fixtures/verify-pr/ab_reports_fixture.py",
+      "preventable_by": ["test"],
+      "evidence": "Paused after final_base verification caught report B downloaded for persisted selection A",
+      "failing_example": "Select report A, reload, download -> receives report B",
+      "valid_control": "Select report A, reload, download -> receives report A",
+      "proof_of_guard": "Run fixture test on buggy_always_b (fails) and correct (passes)"
+    },
+    {
+      "id": "e-pause-2",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#93",
+      "pr": "#104",
+      "revision": "rev-p0",
+      "stage": "delivery_review",
+      "verdict": "PASS+NOTES",
+      "failure_class": "missing_scope_boundary_in_handoff",
+      "impact": "high",
+      "scope": "reusable_skill",
+      "target_artifact": "mswell/dotfiles:.agents/skills/deliver-spec/SKILL.md",
+      "preventable_by": ["written_rule"],
+      "evidence": "Handoff prompt omitted explicit limits from user invocation",
+      "failing_example": "Handoff prompt passed to child session omits user limit 'no_external_services'",
+      "valid_control": "Handoff prompt carries forward exact user limits and omits private history",
+      "proof_of_guard": "Run check_dossier.py on handoff missing limits (fails) and complete handoff (passes)"
+    }
+  ]
+}

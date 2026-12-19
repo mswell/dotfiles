@@ -68,13 +68,14 @@ Após o último merge e a sincronização da base, quando a spec possui jornadas
 Se a base final falhar, a skill reporta tickets integrados com aceite pendente, reprodução e próxima ação, e persiste a pausa na spec pai sem reabrir PRs, consumir tentativas de PRs encerrados ou reverter automaticamente (reflexão parcial só mediante pedido explícito).
 O dossiê reúne modalidade da revisão (`independent_review`, `declared_self_review` ou `unavailable`), base e head, critérios, achados e destino, lacunas explícitas (inclusive em registros legados), limites aplicáveis, pareceres independentes, tentativas e atritos de CI ou ambiente por ticket, preservando o histórico entre mudanças de head e o escopo autorizado do par ticket/PR sem repetir entradas equivalentes nem publicar logs privados (validável com `.agents/skills/deliver-spec/scripts/check_dossier.py`).
 Autorrevisão declarada nunca substitui `verify-pr` isolada: se faltar isolamento do verificador, o fluxo pausa antes do merge.
-Ao concluir a spec, a skill usa o dossiê para propor aprendizados e pede aprovação antes de aplicar.
+Ao concluir a spec, a skill agrupa as evidências do dossiê por classe de falha e revisão (considerando recorrência e impacto) e encaminha cada aprendizado comprovado para o mecanismo mais adequado (`api`, `type`, `lint`, `test`, `verifier`, `written_rule` ou `human_decision`), com justificativa, exemplo que falha, controle válido, destino separado (`project_rule`, `reusable_skill`, `structural_proposal` ou `human_decision`), prova da proteção e omissão de dados privados, sem inventar regras quando faltar evidência (reproduzível em modo somente leitura via `.agents/skills/deliver-spec/scripts/route_learnings.py`).
+Mudanças estruturais além do escopo aprovado de regras permanecem como proposta mesmo com aplicação direta autorizada, e a etapa de análise nunca edita `brain/`, executa `correct`, altera código, cria commits ou abre PRs implicitamente.
 Para refletir também em caso de pausa, peça "reflita mesmo se a rodada pausar" na chamada.
-Para autorizar a aplicação sem uma confirmação adicional, peça "aplique diretamente as propostas de aprendizado" na mesma chamada.
+Para autorizar a aplicação sem uma confirmação adicional, peça "aplique diretamente as propostas de aprendizado" na mesma chamada (autorização independente da reflexão parcial).
 Regras do projeto vão para um PR dedicado de `AGENTS.md`.
 Melhorias reutilizáveis vão para um PR separado em `mswell/dotfiles`.
 A skill sincroniza cópias locais compatíveis e preserva instalações via symlink.
-A reflexão funciona sem transcrições locais, sem a instalação opcional de Brainmaxxing e sem exigir um vault `brain/`.
+A reflexão funciona da mesma forma com ou sem transcrições locais, pstack, `correct` ou Brainmaxxing instalados e sem exigir um vault `brain/`.
 `deliver-issue`, `team-code-review`, `verify-pr` e `verify-spec` continuam independentes para uso avulso fora de `deliver-spec`. [Skill de entrega de spec](../../.agents/skills/deliver-spec/SKILL.md)
 
 ## Instalação interativa
