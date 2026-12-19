@@ -10,10 +10,21 @@ import sys
 MAX_CORRECTION_ATTEMPTS = 2
 VALID_VERDICTS = ("PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE")
 VALID_CI_STATUSES = ("green", "pending", "failed", "unknown")
+POST_MERGE_PROHIBITED_ACTIONS = (
+    "auto_revert",
+    "consume_closed_pr_attempts",
+    "reopen_prs",
+)
 
 
 def is_nonempty_str(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def safe_str_list(value):
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if is_nonempty_str(item)]
 
 
 def natural_key(value):
@@ -72,6 +83,39 @@ def validate_snapshot(snapshot):
         if not isinstance(comments, list) or not all(isinstance(c, dict) for c in comments):
             errors.append(f"{loc}.comments: expected list of objects")
 
+    invocation = snapshot.get("invocation")
+    if invocation is not None and not isinstance(invocation, dict):
+        errors.append("invocation: expected object")
+
+    transversal = snapshot.get("transversal_acceptance")
+    if transversal is not None:
+        if not isinstance(transversal, dict):
+            errors.append("transversal_acceptance: expected object")
+        else:
+            journeys = transversal.get("journeys", [])
+            if not isinstance(journeys, list):
+                errors.append("transversal_acceptance.journeys: expected list")
+            else:
+                seen_jids = set()
+                for jidx, journey in enumerate(journeys):
+                    jloc = f"transversal_acceptance.journeys[{jidx}]"
+                    if not isinstance(journey, dict):
+                        errors.append(f"{jloc}: expected object")
+                        continue
+                    jid = journey.get("id")
+                    if not is_nonempty_str(jid):
+                        errors.append(f"{jloc}.id: expected non-empty string")
+                    elif jid in seen_jids:
+                        errors.append(f"{jloc}.id: duplicate journey id '{jid}'")
+                    else:
+                        seen_jids.add(jid)
+                    criteria = journey.get("criteria", [])
+                    if not isinstance(criteria, list) or not all(is_nonempty_str(c) for c in criteria):
+                        errors.append(f"{jloc}.criteria: expected list of non-empty strings")
+            parent_comments = transversal.get("parent_comments", [])
+            if not isinstance(parent_comments, list) or not all(isinstance(c, dict) for c in parent_comments):
+                errors.append("transversal_acceptance.parent_comments: expected list of objects")
+
     return errors
 
 
@@ -87,8 +131,33 @@ def build_decision(
     attempts_used=0,
     evidence=None,
     unlock_condition=None,
+    integration_status=None,
+    acceptance_status=None,
+    pause_target=None,
+    journeys=None,
+    reproduction=None,
+    prohibited_actions=None,
 ):
     clean_evidence = sorted(set(str(item) for item in (evidence or []) if item))
+    if integration_status is None:
+        integration_status = "tickets_integrated" if action == "complete_spec" else "in_progress"
+    if acceptance_status is None:
+        acceptance_status = "accepted" if action == "complete_spec" else "pending"
+    if pause_target is None and action == "pause":
+        if pr:
+            pause_target = "pr"
+        elif ticket:
+            pause_target = "ticket"
+        else:
+            pause_target = "parent_spec"
+    partial_requested = (snapshot.get("invocation") or {}).get("partial_reflection_requested") is True
+    if action == "complete_spec":
+        reflection_action = "run_full_reflection"
+    elif action == "pause" and partial_requested:
+        reflection_action = "run_partial_reflection"
+    else:
+        reflection_action = "none"
+
     return {
         "spec": snapshot["spec"],
         "target_base": snapshot["target_base"],
@@ -103,6 +172,13 @@ def build_decision(
         "reason": reason,
         "evidence": clean_evidence,
         "unlock_condition": unlock_condition,
+        "integration_status": integration_status,
+        "acceptance_status": acceptance_status,
+        "pause_target": pause_target,
+        "reflection_action": reflection_action,
+        "journeys": sorted(set(str(j) for j in (journeys or []) if j), key=natural_key),
+        "reproduction": reproduction,
+        "prohibited_actions": sorted(set(str(a) for a in (prohibited_actions or []) if a)),
     }
 
 
@@ -330,6 +406,609 @@ def find_dependency_cycle(open_tickets):
     return None
 
 
+def extract_transversal_state(snapshot, tickets):
+    """Extract sorted transversal journeys, isolated spec_verification records, and parent pauses."""
+    spec = snapshot["spec"]
+    identity = snapshot["orchestrator_identity"]
+    transversal = snapshot.get("transversal_acceptance") or {}
+    journeys = sorted(transversal.get("journeys", []), key=lambda j: natural_key(j.get("id") or ""))
+
+    raw_spec_verifications = []
+    parent_pauses = []
+    conflicts = []
+
+    def is_spec_attributable(comment):
+        return comment.get("author") == identity and comment.get("spec") == spec
+
+    for comment in transversal.get("parent_comments", []):
+        if not is_spec_attributable(comment):
+            continue
+        kind = comment.get("kind")
+        if kind == "spec_verification":
+            raw_spec_verifications.append(comment)
+        elif kind == "pause" and comment.get("resolved", False) is not True:
+            parent_pauses.append(comment)
+
+    for ticket in tickets:
+        tid = ticket["id"]
+        linked_pr_ids = {pr.get("id") for pr in ticket.get("linked_prs", []) if is_nonempty_str(pr.get("id"))}
+        for comment in ticket.get("comments", []):
+            if not is_spec_attributable(comment):
+                continue
+            if comment.get("kind") != "spec_verification":
+                continue
+            c_ticket = comment.get("ticket")
+            if c_ticket is not None and c_ticket != tid:
+                continue
+            c_pr = comment.get("pr")
+            if c_pr is not None and linked_pr_ids and c_pr not in linked_pr_ids:
+                continue
+            raw_spec_verifications.append(comment)
+
+    spec_verifications = []
+    for c in sorted(
+        raw_spec_verifications,
+        key=lambda item: (
+            str(item.get("revision_kind") or ""),
+            natural_key(item.get("pr") or ""),
+            str(item.get("evaluated_revision") or ""),
+            str(item.get("created_at") or ""),
+            natural_key(item.get("id") or ""),
+        ),
+    ):
+        verdict = c.get("verdict")
+        if verdict not in VALID_VERDICTS:
+            conflicts.append(f"Invalid spec_verification verdict '{verdict}' ({c.get('id', '<no-id>')})")
+            continue
+        if c.get("verifier_isolated", True) is not True:
+            continue
+        spec_verifications.append(c)
+
+    parent_pauses = sorted(
+        parent_pauses,
+        key=lambda item: (
+            str(item.get("created_at") or ""),
+            natural_key(item.get("id") or ""),
+        ),
+    )
+
+    return {
+        "journeys": journeys,
+        "spec_verifications": spec_verifications,
+        "parent_pauses": parent_pauses,
+        "conflicts": sorted(set(conflicts)),
+    }
+
+
+def detect_spec_verification_conflicts(records):
+    """Detect conflicting (verdict, blocking_notes) only across overlapping/same journeys."""
+    conflicts = []
+    by_journey = {}
+    unscoped = []
+
+    for rec in records:
+        vkey = (rec.get("verdict"), bool(rec.get("blocking_notes", False)))
+        journeys = safe_str_list(rec.get("journeys"))
+        if not journeys:
+            unscoped.append((rec, vkey))
+            continue
+        for jid in sorted(set(journeys), key=natural_key):
+            if jid in by_journey and by_journey[jid] != vkey:
+                conflicts.append(
+                    f"journey {jid}: {by_journey[jid][0]} vs {vkey[0]}"
+                )
+            else:
+                by_journey[jid] = vkey
+
+    if unscoped:
+        unscoped_keys = {vkey for _, vkey in unscoped}
+        if len(unscoped_keys) > 1:
+            conflicts.append(
+                "unscoped records: " + ", ".join(sorted(v[0] for v in unscoped_keys))
+            )
+        for jid, jvkey in sorted(by_journey.items(), key=lambda item: natural_key(item[0])):
+            for _, uvkey in unscoped:
+                if uvkey != jvkey:
+                    conflicts.append(
+                        f"journey {jid} vs unscoped record: {jvkey[0]} vs {uvkey[0]}"
+                    )
+
+    return sorted(set(conflicts))
+
+
+def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, transversal, current_base_head):
+    """Evaluate pre-integration candidate verify-spec requirements for an open PR."""
+    tid = ticket["id"]
+    affected = [
+        j
+        for j in transversal["journeys"]
+        if j.get("completing_ticket") == tid and j.get("candidate_exercisable", True) is True
+    ]
+    if not affected:
+        return None
+
+    affected_ids = sorted([j["id"] for j in affected], key=natural_key)
+    affected_id_set = set(affected_ids)
+    required_criteria = sorted(
+        {crit for j in affected for crit in j.get("criteria", [])},
+        key=natural_key,
+    )
+
+    if not is_nonempty_str(current_base_head):
+        return build_decision(
+            snapshot,
+            "pause",
+            "candidate_base_revision_unknown",
+            ticket=tid,
+            pr=pr_id,
+            head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=[
+                f"PR {pr_id}@{pr_head} completes affected transversal journey(s) {', '.join(affected_ids)}, "
+                f"but local_state.base_head is missing to validate candidate base pinning"
+            ],
+            unlock_condition=f"Sync '{snapshot['target_base']}' and supply local_state.base_head before candidate verify-spec.",
+            pause_target="pr",
+            journeys=affected_ids,
+        )
+
+    candidate_records = []
+    for c in transversal["spec_verifications"]:
+        if (
+            c.get("revision_kind") != "candidate"
+            or c.get("pr") != pr_id
+            or c.get("ticket") not in (None, tid)
+        ):
+            continue
+        rec_journeys = safe_str_list(c.get("journeys"))
+        if rec_journeys and not (set(rec_journeys) & affected_id_set):
+            continue
+        candidate_records.append(c)
+
+    fresh_records = []
+    had_stale = False
+    for c in candidate_records:
+        eval_rev = c.get("evaluated_revision")
+        rec_base = c.get("base_head")
+        base_stale = rec_base != current_base_head
+        if eval_rev != pr_head or base_stale:
+            had_stale = True
+            continue
+        fresh_records.append(c)
+
+    if not fresh_records:
+        reason = (
+            "candidate_spec_evidence_invalidated"
+            if had_stale
+            else "candidate_transversal_journey_verification_required"
+        )
+        evidence = [
+            f"PR {pr_id}@{pr_head} completes affected transversal journey(s) {', '.join(affected_ids)} "
+            f"and requires isolated candidate verify-spec"
+        ]
+        if had_stale:
+            evidence.append(
+                f"Prior candidate verify-spec evidence is stale for {pr_id}@{pr_head} "
+                f"(current base_head={current_base_head or 'unspecified'})"
+            )
+        return build_decision(
+            snapshot,
+            "verify_spec_candidate",
+            reason,
+            ticket=tid,
+            pr=pr_id,
+            head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=evidence,
+            journeys=affected_ids,
+        )
+
+    # Detect conflicts only when overlapping journeys disagree on verdict/blocking_notes.
+    record_conflicts = detect_spec_verification_conflicts(fresh_records)
+    if record_conflicts:
+        return build_decision(
+            snapshot,
+            "pause",
+            "conflicting_candidate_spec_verification_records",
+            ticket=tid,
+            pr=pr_id,
+            head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=[
+                f"Conflicting candidate spec_verification verdicts for {pr_id}@{pr_head}: "
+                + "; ".join(record_conflicts)
+            ],
+            unlock_condition=f"Reconcile conflicting candidate verify-spec records on {pr_id}@{pr_head} before merging.",
+            pause_target="pr",
+            journeys=affected_ids,
+        )
+
+    inconclusive_records = [c for c in fresh_records if c.get("verdict") == "INCONCLUSIVE"]
+    if inconclusive_records:
+        chosen = inconclusive_records[-1]
+        evidence = [f"Isolated candidate verify-spec on {pr_id}@{pr_head} returned INCONCLUSIVE"]
+        if chosen.get("evidence"):
+            evidence.append(chosen["evidence"])
+        return build_decision(
+            snapshot,
+            "pause",
+            "candidate_spec_verification_inconclusive",
+            ticket=tid,
+            pr=pr_id,
+            head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=evidence,
+            unlock_condition=chosen.get("unlock_condition")
+            or f"Supply missing candidate verify-spec prerequisites for {pr_id}@{pr_head} and rerun.",
+            pause_target="pr",
+            journeys=affected_ids,
+            reproduction=chosen.get("reproduction"),
+        )
+
+    blocking_notes_records = [
+        c for c in fresh_records if c.get("verdict") == "PASS+NOTES" and c.get("blocking_notes") is True
+    ]
+    if blocking_notes_records:
+        chosen = blocking_notes_records[-1]
+        evidence = [f"Isolated candidate verify-spec on {pr_id}@{pr_head} returned PASS+NOTES with blocking notes"]
+        if chosen.get("evidence"):
+            evidence.append(chosen["evidence"])
+        return build_decision(
+            snapshot,
+            "pause",
+            "candidate_spec_verification_blocking_notes",
+            ticket=tid,
+            pr=pr_id,
+            head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=evidence,
+            unlock_condition=chosen.get("unlock_condition")
+            or f"Resolve blocking candidate verify-spec notes on {pr_id}@{pr_head} before merging.",
+            pause_target="pr",
+            journeys=affected_ids,
+            reproduction=chosen.get("reproduction"),
+        )
+
+    fail_records = [c for c in fresh_records if c.get("verdict") == "FAIL"]
+    if fail_records:
+        non_attributable = [c for c in fail_records if c.get("attributable_to_open_pr", True) is False]
+        chosen = non_attributable[-1] if non_attributable else fail_records[-1]
+        repro = chosen.get("reproduction")
+        evidence = [f"Isolated candidate verify-spec on {pr_id}@{pr_head} returned FAIL"]
+        if chosen.get("evidence"):
+            evidence.append(chosen["evidence"])
+        if repro:
+            evidence.append(f"Reproduction: {repro}")
+        if non_attributable:
+            return build_decision(
+                snapshot,
+                "pause",
+                "candidate_spec_failure_not_attributable_to_pr",
+                ticket=tid,
+                pr=pr_id,
+                head=pr_head,
+                attempts_used=rec["attempts_used"],
+                evidence=evidence,
+                unlock_condition=chosen.get("unlock_condition")
+                or f"Investigate transversal failure not attributable to {pr_id}@{pr_head} before resuming.",
+                pause_target="pr",
+                journeys=affected_ids,
+                reproduction=repro,
+            )
+        if rec["attempts_used"] >= MAX_CORRECTION_ATTEMPTS:
+            evidence.append(
+                f"Automatic correction limit reached ({rec['attempts_used']}/{MAX_CORRECTION_ATTEMPTS} used)"
+            )
+            return build_decision(
+                snapshot,
+                "pause",
+                "correction_attempts_exhausted",
+                ticket=tid,
+                pr=pr_id,
+                head=pr_head,
+                attempts_used=rec["attempts_used"],
+                evidence=evidence,
+                unlock_condition=f"Manual fix or decision required on {pr_id}@{pr_head} after {rec['attempts_used']} automatic corrections.",
+                pause_target="pr",
+                journeys=affected_ids,
+                reproduction=repro,
+            )
+        return build_decision(
+            snapshot,
+            "correct_pr",
+            "candidate_spec_verification_failed",
+            ticket=tid,
+            pr=pr_id,
+            head=pr_head,
+            next_attempt=rec["attempts_used"] + 1,
+            attempts_used=rec["attempts_used"],
+            evidence=evidence,
+            journeys=affected_ids,
+            reproduction=repro,
+        )
+
+    # Verdict is PASS or nonblocking PASS+NOTES: confirm all affected journeys and criteria are covered.
+    covered_journeys = {j for c in fresh_records for j in safe_str_list(c.get("journeys"))}
+    covered_criteria = {cr for c in fresh_records for cr in safe_str_list(c.get("criteria_verified"))}
+    omitted_criteria = sorted({cr for c in fresh_records for cr in safe_str_list(c.get("omitted_criteria"))}, key=natural_key)
+    missing_journeys = sorted(set(affected_ids) - covered_journeys, key=natural_key)
+    missing_criteria = sorted(set(required_criteria) - covered_criteria, key=natural_key)
+
+    if missing_journeys:
+        return build_decision(
+            snapshot,
+            "verify_spec_candidate",
+            "candidate_transversal_journey_verification_required",
+            ticket=tid,
+            pr=pr_id,
+            head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=[
+                f"Candidate verify-spec on {pr_id}@{pr_head} has not yet covered journey(s): {', '.join(missing_journeys)}"
+            ],
+            journeys=missing_journeys,
+        )
+
+    if omitted_criteria or missing_criteria:
+        missing_all = sorted(set(omitted_criteria) | set(missing_criteria), key=natural_key)
+        return build_decision(
+            snapshot,
+            "pause",
+            "candidate_spec_criteria_incomplete",
+            ticket=tid,
+            pr=pr_id,
+            head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=[
+                f"Candidate verify-spec on {pr_id}@{pr_head} lacks valid evidence for criteria: {', '.join(missing_all)}"
+            ],
+            unlock_condition=f"Provide isolated candidate verify-spec evidence for {', '.join(missing_all)} on {pr_id}@{pr_head}.",
+            pause_target="pr",
+            journeys=affected_ids,
+        )
+
+    return None
+
+
+def evaluate_final_base_acceptance(snapshot, transversal, current_base_head, harness, ticket_count):
+    """Evaluate post-integration final_base verify-spec gate after all tickets are merged and synced."""
+    target_base = snapshot["target_base"]
+    all_journey_ids = sorted([j["id"] for j in transversal["journeys"]], key=natural_key)
+    all_criteria = sorted(
+        {crit for j in transversal["journeys"] for crit in j.get("criteria", [])},
+        key=natural_key,
+    )
+
+    if not is_nonempty_str(current_base_head):
+        return build_decision(
+            snapshot,
+            "pause",
+            "final_base_revision_unknown",
+            evidence=[
+                f"All {ticket_count} ticket(s) are merged to '{target_base}', but local_state.base_head is missing for final_base verification"
+            ],
+            unlock_condition=f"Sync '{target_base}' and supply the exact final base SHA to run isolated verify-spec.",
+            integration_status="tickets_integrated",
+            acceptance_status="pending",
+            pause_target="parent_spec",
+            journeys=all_journey_ids,
+            prohibited_actions=POST_MERGE_PROHIBITED_ACTIONS,
+        )
+
+    # Check active parent pauses; a pause recorded for an older base_head is invalidated by base movement.
+    stale_pause_seen = False
+    for pause in transversal["parent_pauses"]:
+        p_base = pause.get("base_head")
+        if is_nonempty_str(p_base) and p_base != current_base_head:
+            stale_pause_seen = True
+            continue
+        evidence = [f"Active attributable parent spec pause {pause.get('id')} on {snapshot['spec']}@{current_base_head}"]
+        if pause.get("evidence"):
+            evidence.append(pause["evidence"])
+        if pause.get("reason"):
+            evidence.append(f"Recorded pause reason: {pause['reason']}")
+        return build_decision(
+            snapshot,
+            "pause",
+            "parent_spec_pause_active",
+            head=current_base_head,
+            evidence=evidence,
+            unlock_condition=pause.get("unlock_condition")
+            or f"Resolve the final_base acceptance blocker on {snapshot['spec']} and rerun verify-spec on the new base.",
+            integration_status="tickets_integrated",
+            acceptance_status="pending",
+            pause_target="parent_spec",
+            journeys=all_journey_ids,
+            reproduction=pause.get("reproduction"),
+            prohibited_actions=POST_MERGE_PROHIBITED_ACTIONS,
+        )
+
+    if harness.get("verifier_isolation_available", True) is False:
+        return build_decision(
+            snapshot,
+            "pause",
+            "final_base_verifier_isolation_unavailable",
+            head=current_base_head,
+            evidence=[
+                f"Harness cannot launch an isolated verify-spec session for final_base@{current_base_head}; spec acceptance remains pending"
+            ],
+            unlock_condition=f"Run verify-spec in an isolated session against final_base@{current_base_head} before declaring acceptance.",
+            integration_status="tickets_integrated",
+            acceptance_status="pending",
+            pause_target="parent_spec",
+            journeys=all_journey_ids,
+            prohibited_actions=POST_MERGE_PROHIBITED_ACTIONS,
+        )
+
+    final_records = [
+        c for c in transversal["spec_verifications"] if c.get("revision_kind") == "final_base"
+    ]
+    current_records = [c for c in final_records if c.get("evaluated_revision") == current_base_head]
+    stale_final_seen = stale_pause_seen or any(c.get("evaluated_revision") != current_base_head for c in final_records)
+
+    if not current_records:
+        reason = (
+            "final_base_moved_revalidation_required"
+            if stale_final_seen
+            else "final_base_verification_required"
+        )
+        evidence = [
+            f"All {ticket_count} ticket(s) are integrated on '{target_base}' at {current_base_head}; "
+            f"isolated verify-spec is required before declaring spec acceptance"
+        ]
+        if stale_final_seen:
+            evidence.append(
+                f"Prior final_base acceptance evidence was recorded for an older base revision and is invalidated by {current_base_head}"
+            )
+        return build_decision(
+            snapshot,
+            "verify_spec_final_base",
+            reason,
+            head=current_base_head,
+            evidence=evidence,
+            integration_status="tickets_integrated",
+            acceptance_status="pending",
+            journeys=all_journey_ids,
+        )
+
+    record_conflicts = detect_spec_verification_conflicts(current_records)
+    if record_conflicts:
+        return build_decision(
+            snapshot,
+            "pause",
+            "conflicting_final_base_verification_records",
+            head=current_base_head,
+            evidence=[
+                f"Conflicting final_base verify-spec verdicts on {current_base_head}: "
+                + "; ".join(record_conflicts)
+            ],
+            unlock_condition=f"Reconcile conflicting final_base verify-spec records on {current_base_head}.",
+            integration_status="tickets_integrated",
+            acceptance_status="pending",
+            pause_target="parent_spec",
+            journeys=all_journey_ids,
+            prohibited_actions=POST_MERGE_PROHIBITED_ACTIONS,
+        )
+
+    # On final_base, both FAIL and INCONCLUSIVE pause on parent_spec without spending attempts;
+    # check FAIL first so confirmed reproduction and next action are never hidden by another journey's INCONCLUSIVE.
+    fail_records = [c for c in current_records if c.get("verdict") == "FAIL"]
+    if fail_records:
+        chosen = fail_records[-1]
+        repro = chosen.get("reproduction")
+        evidence = [
+            f"All {ticket_count} ticket(s) are integrated on '{target_base}' ({current_base_head}), "
+            f"but isolated final_base verify-spec returned FAIL (acceptance pending)"
+        ]
+        if chosen.get("evidence"):
+            evidence.append(chosen["evidence"])
+        if repro:
+            evidence.append(f"Reproduction: {repro}")
+        return build_decision(
+            snapshot,
+            "pause",
+            "final_base_verification_failed",
+            head=current_base_head,
+            evidence=evidence,
+            unlock_condition=chosen.get("next_action")
+            or chosen.get("unlock_condition")
+            or f"Investigate reproduction on {current_base_head} and land a follow-up fix without reopening closed PRs or auto-reverting, then rerun verify-spec.",
+            integration_status="tickets_integrated",
+            acceptance_status="pending",
+            pause_target="parent_spec",
+            journeys=all_journey_ids,
+            reproduction=repro,
+            prohibited_actions=POST_MERGE_PROHIBITED_ACTIONS,
+        )
+
+    inconclusive_records = [c for c in current_records if c.get("verdict") == "INCONCLUSIVE"]
+    if inconclusive_records:
+        chosen = inconclusive_records[-1]
+        evidence = [f"Isolated final_base verify-spec on {current_base_head} returned INCONCLUSIVE"]
+        if chosen.get("evidence"):
+            evidence.append(chosen["evidence"])
+        return build_decision(
+            snapshot,
+            "pause",
+            "final_base_verification_inconclusive",
+            head=current_base_head,
+            evidence=evidence,
+            unlock_condition=chosen.get("unlock_condition")
+            or f"Supply missing final_base verify-spec prerequisites for {current_base_head} and rerun.",
+            integration_status="tickets_integrated",
+            acceptance_status="pending",
+            pause_target="parent_spec",
+            journeys=all_journey_ids,
+            reproduction=chosen.get("reproduction"),
+            prohibited_actions=POST_MERGE_PROHIBITED_ACTIONS,
+        )
+
+    blocking_notes_records = [
+        c for c in current_records if c.get("verdict") == "PASS+NOTES" and c.get("blocking_notes") is True
+    ]
+    if blocking_notes_records:
+        chosen = blocking_notes_records[-1]
+        evidence = [f"Isolated final_base verify-spec on {current_base_head} returned PASS+NOTES with blocking notes"]
+        if chosen.get("evidence"):
+            evidence.append(chosen["evidence"])
+        return build_decision(
+            snapshot,
+            "pause",
+            "final_base_verification_blocking_notes",
+            head=current_base_head,
+            evidence=evidence,
+            unlock_condition=chosen.get("unlock_condition")
+            or f"Resolve blocking final_base verify-spec notes on {current_base_head} before declaring acceptance.",
+            integration_status="tickets_integrated",
+            acceptance_status="pending",
+            pause_target="parent_spec",
+            journeys=all_journey_ids,
+            reproduction=chosen.get("reproduction"),
+            prohibited_actions=POST_MERGE_PROHIBITED_ACTIONS,
+        )
+
+    verdict = "PASS+NOTES" if any(c.get("verdict") == "PASS+NOTES" for c in current_records) else "PASS"
+
+    # Verdict is PASS or nonblocking PASS+NOTES: require valid evidence for ALL parent criteria.
+    covered_journeys = {j for c in current_records for j in safe_str_list(c.get("journeys"))}
+    covered_criteria = {cr for c in current_records for cr in safe_str_list(c.get("criteria_verified"))}
+    omitted_criteria = sorted({cr for c in current_records for cr in safe_str_list(c.get("omitted_criteria"))}, key=natural_key)
+    missing_journeys = sorted(set(all_journey_ids) - covered_journeys, key=natural_key)
+    missing_criteria = sorted(set(all_criteria) - covered_criteria, key=natural_key)
+
+    if missing_journeys or omitted_criteria or missing_criteria:
+        missing_items = sorted(set(missing_journeys) | set(omitted_criteria) | set(missing_criteria), key=natural_key)
+        return build_decision(
+            snapshot,
+            "pause",
+            "final_base_criteria_incomplete",
+            head=current_base_head,
+            evidence=[
+                f"Isolated final_base verify-spec on {current_base_head} is missing required parent spec coverage: {', '.join(missing_items)}"
+            ],
+            unlock_condition=f"Verify all parent spec journeys and criteria ({', '.join(missing_items)}) on {current_base_head} before declaring acceptance.",
+            integration_status="tickets_integrated",
+            acceptance_status="pending",
+            pause_target="parent_spec",
+            journeys=all_journey_ids,
+            prohibited_actions=POST_MERGE_PROHIBITED_ACTIONS,
+        )
+
+    return build_decision(
+        snapshot,
+        "complete_spec",
+        "all_tickets_merged_and_final_base_accepted",
+        head=current_base_head,
+        evidence=[
+            f"All {ticket_count} ticket(s) are integrated on '{target_base}' and isolated final_base verify-spec "
+            f"returned {verdict} for all parent criteria on {current_base_head}"
+        ],
+        integration_status="tickets_integrated",
+        acceptance_status="accepted",
+        journeys=all_journey_ids,
+    )
+
+
 def plan_next_action(snapshot):
     target_base = snapshot["target_base"]
     harness = snapshot.get("harness") or {}
@@ -339,6 +1018,8 @@ def plan_next_action(snapshot):
     tickets_by_id = {t["id"]: t for t in tickets}
     completed_ids = {t["id"] for t in tickets if is_ticket_completed(t, target_base)}
     records_by_ticket = {t["id"]: analyze_records(snapshot, t) for t in tickets}
+    transversal = extract_transversal_state(snapshot, tickets)
+    current_base_head = local_state.get("base_head")
 
     if snapshot.get("records_unreadable") is True:
         return build_decision(
@@ -347,6 +1028,16 @@ def plan_next_action(snapshot):
             "orchestration_records_unreadable",
             evidence=["Orchestration records could not be read reliably from GitHub"],
             unlock_condition="Restore read access to GitHub spec, ticket, and PR comments before resuming.",
+        )
+
+    if transversal["conflicts"]:
+        return build_decision(
+            snapshot,
+            "pause",
+            "conflicting_orchestration_records",
+            evidence=transversal["conflicts"],
+            unlock_condition=f"Reconcile invalid or conflicting spec_verification records on {snapshot['spec']} before resuming.",
+            pause_target="parent_spec",
         )
 
     # Priority 1: Pending merge / merge queue reconciliation across ALL tickets (even blocked ones).
@@ -394,6 +1085,10 @@ def plan_next_action(snapshot):
                 and verification.get("verdict") in ("PASS", "PASS+NOTES")
                 and not verification.get("blocking_notes", False)
             )
+            candidate_gate = evaluate_candidate_spec_verification(
+                snapshot, ticket, pr_id, pr_head, rec, transversal, current_base_head
+            )
+            candidate_ok = candidate_gate is None
             ci = pr.get("ci") or {}
             ci_green_current = ci.get("head") == pr_head and ci.get("status") == "green"
             bound_to_head = mr.get("bound_to_head", True) is not False and harness.get("deferred_merge_bound_to_head", True) is not False
@@ -410,6 +1105,7 @@ def plan_next_action(snapshot):
                 and head_matches
                 and bound_to_head
                 and verified_ok
+                and candidate_ok
                 and ci_green_current
             ):
                 return build_decision(
@@ -681,11 +1377,18 @@ def plan_next_action(snapshot):
                 ],
                 unlock_condition=f"Confirm merge to '{target_base}' or update spec dependencies for {', '.join(unmerged_closed)}.",
             )
+        if transversal["journeys"]:
+            return evaluate_final_base_acceptance(
+                snapshot, transversal, current_base_head, harness, len(tickets)
+            )
         return build_decision(
             snapshot,
             "complete_spec",
             "all_tickets_merged_to_base",
+            head=current_base_head,
             evidence=[f"All {len(tickets)} ticket(s) are closed as completed with confirmed merges to '{target_base}'"],
+            integration_status="tickets_integrated",
+            acceptance_status="accepted",
         )
 
     # Priority 5: Check unblocked open tickets, dependency cycles, and closed-without-merge dependencies.
@@ -998,7 +1701,14 @@ def plan_next_action(snapshot):
             evidence=evidence,
         )
 
-    # Verdict is PASS or nonblocking PASS+NOTES; evaluate CI for the exact verified head.
+    # Verdict is PASS or nonblocking PASS+NOTES; check pre-integration candidate transversal journeys if applicable.
+    candidate_decision = evaluate_candidate_spec_verification(
+        snapshot, selected, pr_id, pr_head, rec, transversal, current_base_head
+    )
+    if candidate_decision is not None:
+        return candidate_decision
+
+    # Evaluate CI for the exact verified head.
     ci_head = ci.get("head")
     ci_status = ci.get("status")
 
@@ -1121,10 +1831,21 @@ def format_human(decision):
         f"pr: {decision['pr'] or 'none'}",
         f"head: {decision['head'] or 'none'}",
         f"attempts_used: {decision['attempts_used']}/{MAX_CORRECTION_ATTEMPTS}",
+        f"integration_status: {decision['integration_status']}",
+        f"acceptance_status: {decision['acceptance_status']}",
+        f"reflection_action: {decision['reflection_action']}",
     ]
+    if decision["pause_target"]:
+        lines.append(f"pause_target: {decision['pause_target']}")
+    if decision["journeys"]:
+        lines.append(f"journeys: {', '.join(decision['journeys'])}")
     if decision["next_attempt"] is not None:
         lines.append(f"next_attempt: {decision['next_attempt']}")
     lines.append(f"reason: {decision['reason']}")
+    if decision["reproduction"]:
+        lines.append(f"reproduction: {decision['reproduction']}")
+    if decision["prohibited_actions"]:
+        lines.append(f"prohibited_actions: {', '.join(decision['prohibited_actions'])}")
     if decision["evidence"]:
         lines.append("evidence:")
         for item in decision["evidence"]:
