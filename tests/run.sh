@@ -12,3 +12,4 @@ python3 tests/test_frame_coverage.py
 python3 tests/test_prepare_issue_map.py
 python3 tests/test_deliver_issue_brief.py
 python3 tests/test_team_code_review.py
+python3 tests/test_verify_pr.py
