@@ -19,3 +19,4 @@ python3 tests/test_deliver_spec_metrics.py
 python3 tests/test_deliver_spec_queue_planner.py
 python3 tests/test_deliver_spec_transversal_acceptance.py
 python3 tests/test_verify_spec.py
+python3 tests/test_team_skills_e2e.py

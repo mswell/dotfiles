@@ -10,11 +10,22 @@ import sys
 import tempfile
 
 
-ROOT = Path(__file__).resolve().parents[4]
+def _detect_workspace_root() -> Path:
+    parents = Path(__file__).absolute().parents
+    return parents[4] if len(parents) > 4 else Path.cwd()
+
+
+def _detect_check_frames_script() -> Path:
+    parents = Path(__file__).absolute().parents
+    skills_dir = parents[2] if len(parents) > 2 else Path.cwd()
+    return skills_dir / "deliver-spec" / "scripts" / "check_frames.py"
+
+
+ROOT = _detect_workspace_root()
 DEFAULT_SPEC_MAP = ROOT / "tests/fixtures/prepare-issue/spec-complete.json"
 DEFAULT_FIXTURE = ROOT / "tests/fixtures/verify-spec/ab_integrated_fixture.py"
 DEFAULT_REFERENCE_DIR = ROOT / "tests/fixtures/verify-pr/references"
-CHECK_FRAMES_SCRIPT = ROOT / ".agents/skills/deliver-spec/scripts/check_frames.py"
+CHECK_FRAMES_SCRIPT = _detect_check_frames_script()
 
 
 def sha256_hex(data: bytes) -> str:

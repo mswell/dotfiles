@@ -14,9 +14,35 @@ Uma issue pronta vai direto para entrega, e um PR já aberto pode ir direto para
 | PR aberto | `$verify-pr` | `/skill:verify-pr` | Parecer independente sobre a revisão verificada |
 | Spec com jornadas integradas (revisão candidata ou base final) | `$verify-spec` | `/skill:verify-spec` | Aceite funcional independente por critério da spec |
 
-Por exemplo, no pi, use `/skill:deliver-issue <URL da issue>`.
-Em uma sessão nova de Codex, use `$verify-pr <URL do PR>`.
+Por exemplo, no pi, use `/skill:deliver-issue <URL da issue>` ou `/skill:verify-spec <URL da spec>`.
+Em uma sessão nova de Codex, use `$verify-pr <URL do PR>` ou `$verify-spec <URL da spec>`.
+No Claude Code (via `npx skills`), carregue a skill correspondente a partir de `.agents/skills/<skill>/SKILL.md` em uma sessão limpa.
 O tech lead decide o merge com o parecer e os checks da revisão atual.
+
+## Verificação de PR, aceite integrado e avaliação pós-entrega
+
+| Camada | Ferramenta / skill | Escopo e revisão avaliada | O que prova | O que **não** substitui |
+| --- | --- | --- | --- | --- |
+| **Verificação de PR** | `verify-pr` (e `verify_ab_reports.py`) | Um PR individual: compara base comum vs head do PR (e integração candidata quando disponível) em sessão independente do autor | Se a mudança daquele ticket atende seus critérios e não regride o comportamento observado no PR | Não garante que múltiplos tickets integrados funcionem juntos nem cobre critérios da spec pai omitidos nos tickets |
+| **Aceite integrado** | `verify-spec` (e `verify_spec_journeys.py`) | Jornadas transversais da spec pai em revisão `candidate` ou `final_base` explicitamente identificada, sem herdar evidências dos tickets | Se todos os critérios do pai passam de ponta a ponta (incluindo wiring entre componentes e critérios omitidos) naquela revisão exata | Não altera código, não publica/reverte PRs e não declara produção validada (`production_validated: false`) |
+| **Avaliação pós-entrega** | `summarize_metrics.py` / observação pós-aceite | Histórico de rodadas do dossiê + janela de observação posterior ao aceite | Retrabalho da entrega (aceite inicial, correções, inconclusivos, intervenção humana) e regressões posteriores ligadas a jornadas e revisões com evidência | Não substitui `verify-pr` nem `verify-spec`, não acessa produção nem coleta telemetria externa; ausência de acompanhamento não equivale a zero regressões |
+
+## Auxiliares executáveis das skills
+
+Cada skill empacota seus scripts em `<diretório-da-skill>/scripts/`. Em uma instalação limpa (cópia ou symlink em `.agents/skills/`), execute os auxiliares a partir da pasta instalada sem depender do checkout original do `dotfiles`:
+
+| Skill | Auxiliar relativo | Uso principal |
+| --- | --- | --- |
+| `prepare-issue` | `scripts/check_journey_map.py` | Valida mapa de jornadas da spec (ou issue avulsa), detecta lacunas de cobertura e chaves duplicadas |
+| `deliver-issue` | `scripts/check_repro_brief.py` | Valida reprodução de bug, hipótese com evidência, restrição histórica e comparação local de alternativas |
+| `team-code-review` | `scripts/check_review_findings.py` | Valida achados de revisão (corridas assíncronas, relaxamento de limiares/testes e fronteiras de revisão) |
+| `verify-pr` | `scripts/verify_ab_reports.py` | Compara fixture A/B com referências independentes (`--fixture` e `--reference-dir` explícitos fora do checkout) |
+| `deliver-spec` | `scripts/check_frames.py` | Compara inventário aprovado de frames com capturas de evidência por ID estável |
+| `deliver-spec` | `scripts/check_dossier.py` | Valida autoria, modalidade de revisão, histórico de mudanças de head, escopo de handoff e higiene sem logs privados |
+| `deliver-spec` | `scripts/plan_next_action.py` | Calcula deterministicamente a próxima ação da fila em modo somente leitura a partir do snapshot do GitHub |
+| `deliver-spec` | `scripts/route_learnings.py` | Encaminha aprendizados comprovados do dossiê para guardas executáveis ou regras em modo somente leitura |
+| `deliver-spec` | `scripts/summarize_metrics.py` | Resume métricas de retrabalho e regressões pós-aceite em modo somente leitura |
+| `verify-spec` | `scripts/verify_spec_journeys.py` | Executa jornadas integradas da spec contra revisão explícita (`--spec-map`, `--fixture` e `--reference-dir` explícitos fora do checkout; validação de frames funciona mesmo sem `deliver-spec` instalado) |
 
 ## Entrega e verificação
 
@@ -107,12 +133,11 @@ bash ~/Projects/dotfiles/setup/install_team_skills.sh
 4. Confira os avisos de sobrescrita antes de confirmar.
 5. Se aceitar uma etapa opcional, escolha o mesmo escopo e os mesmos agentes usados para o time.
 
-Para instalar apenas o catálogo remoto do dotfiles, rode `npx skills@latest add mswell/dotfiles`.
-
-Para instalar a versão já publicada que inclui a `team-code-review` antes de ela entrar na branch padrão, use o mesmo seletor com a branch atual.
+Para instalar apenas o catálogo remoto do dotfiles (ou selecionar skills específicas como `verify-spec` sem instalar catálogos externos), rode:
 
 ```sh
-npx skills@latest add 'mswell/dotfiles#codex/team-code-review'
+npx skills@latest add mswell/dotfiles
+npx skills@latest add mswell/dotfiles --skill verify-spec
 ```
 
 Use `npx skills@latest update` para buscar novas versões das skills já instaladas pelo CLI e execute `add` novamente para selecionar novas skills.
@@ -157,22 +182,25 @@ Escolha as skills, o mesmo escopo e os mesmos agentes usados para as skills do t
 Os catálogos de pstack e Brainmaxxing oferecem `reflect`.
 Se selecionar as duas versões para o mesmo destino, confira os avisos de sobrescrita antes de confirmar.
 
-## Links diretos para um checkout
+## Links diretos ou cópias a partir de um checkout
 
 Clone o dotfiles em um caminho estável, como `~/Projects/dotfiles`.
 Rode o instalador a partir do projeto consumidor ou use `--global` para disponibilizar as skills em qualquer projeto.
+Use `--copy` para copiar as skills selecionadas (incluindo `scripts/`) sem criar links para o checkout, preservando sempre alterações locais existentes.
 
 ```sh
 python3 ~/Projects/dotfiles/setup/install_team_skills.py --list
 python3 ~/Projects/dotfiles/setup/install_team_skills.py --skill deliver-issue --skill deliver-spec --skill team-code-review --skill verify-pr --skill verify-spec
+python3 ~/Projects/dotfiles/setup/install_team_skills.py --copy --skill verify-spec
 python3 ~/Projects/dotfiles/setup/install_team_skills.py --global
 ```
 
-Por padrão, o instalador cria links na pasta `.agents/skills/` do projeto atual, que Codex e pi compartilham.
-Com `--global`, ele cria links em `~/.agents/skills/` e aponta as entradas do pi para essas mesmas skills.
+Por padrão, o instalador cria links relativos na pasta `.agents/skills/` do projeto atual, que Codex e pi compartilham.
+Com `--copy`, ele copia as skills selecionadas (excluindo caches Python) para `.agents/skills/` sem sobrescrever arquivos ou pastas já existentes.
+Com `--global`, ele instala em `~/.agents/skills/` e aponta as entradas do pi para essas mesmas skills.
 O pi usa `~/.pi/agent/skills/` ou a pasta de skills de `PI_CODING_AGENT_DIR`, se estiver configurada.
-Sem `--skill`, o instalador seleciona todo o catálogo deste checkout.
-Para usar as skills externas, siga os passos de [Matt Pocock](#skills-de-matt-pocock), [pstack de Poteto](#skills-do-pstack-de-poteto) e [Brainmaxxing](#skills-de-brainmaxxing).
+Sem `--skill`, o instalador seleciona todo o catálogo deste checkout (as 6 skills do time e seus auxiliares em `scripts/`).
+Para usar as skills externas (todas opcionais), siga os passos de [Matt Pocock](#skills-de-matt-pocock), [pstack de Poteto](#skills-do-pstack-de-poteto) e [Brainmaxxing](#skills-de-brainmaxxing).
 
 Se já houver uma cópia ou um link para outro destino, compare os arquivos e mova a instalação anterior para fora das pastas de descoberta antes de tentar novamente.
 Para atualizar uma skill, atualize o checkout do dotfiles e abra uma nova sessão de Codex ou use `/reload` no pi.
@@ -213,6 +241,21 @@ Para retomar o trabalho, escolha uma decisão aberta, sem responsável e com tod
 Atribua a decisão ao engenheiro responsável, registre a resposta na issue e feche-a.
 Acrescente ao mapa o título com link e uma frase com a decisão tomada.
 Use `prepare-issue` quando for hora de transformar a decisão em trabalho de implementação.
+
+## Validação ponta a ponta e limites do ensaio
+
+Para reproduzir localmente a instalação limpa e o fluxo completo de relatórios A/B sem publicar PRs reais no GitHub, execute:
+
+```sh
+python3 tests/test_install_team_skills.py
+python3 tests/test_team_skills_e2e.py
+```
+
+O ensaio distingue explicitamente o que cada verificação comprova:
+
+- **Automatizado:** instalação limpa seletiva e completa (symlinks e `--copy`), preservação de alterações locais em conflito, ausência de fallback para o checkout original, validação de links e âncoras relativas nos guias instalados e execução offline dos 10 scripts auxiliares (`check_journey_map.py`, `check_repro_brief.py`, `check_review_findings.py`, `verify_ab_reports.py`, `check_frames.py`, `check_dossier.py`, `plan_next_action.py`, `route_learnings.py`, `summarize_metrics.py`, `verify_spec_journeys.py`) no cenário de relatórios A/B.
+- **Simulado:** estado do GitHub (spec pai, tickets, PRs abertos, retomada, mudança de head, status de CI, auto-merge e comentários de pausa) em memória, sem abrir, comentar ou fazer merge de PRs reais, além da chamada ao `npx skills` no instalador interativo via stub local.
+- **Dependente de um harness real:** isolamento efetivo de sessões filhas/subagentes (`deliver-issue`, `team-code-review`, `verify-pr`, `verify-spec`), execução ao vivo da API do GitHub e das proteções de branch/CI, download remoto pelo `npx skills@latest` e inspeção visual em navegador real além do `check_frames.py`.
 
 ## Origem e atualização
 
