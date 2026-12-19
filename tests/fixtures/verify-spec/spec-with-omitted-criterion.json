@@ -1,0 +1,78 @@
+{
+  "mode": "spec",
+  "spec": "#88",
+  "approved_tickets": ["#101", "#102", "#103", "#104"],
+  "criteria": [
+    {
+      "key": "select-version-a",
+      "consumer": "Report client user",
+      "input": "Reports A (older, content 'alpha') and B (latest, content 'bravo')",
+      "initial_state": "Client opened on default latest report B",
+      "action": "Select report version A in the version selector",
+      "expected": "Client stores and displays version A as the active selection",
+      "preserved_properties": [
+        "Report B remains available as the latest version"
+      ],
+      "test_interface": "Synthetic client selector control and persisted state snapshot",
+      "tickets": ["#101"],
+      "journey_demo": "A/B report fixture integrated journey"
+    },
+    {
+      "key": "reopen-preserves-selection",
+      "consumer": "Report client user",
+      "input": "Previously selected report version A while B is latest",
+      "initial_state": "Client closed after selecting version A",
+      "action": "Reopen the client without changing the selection",
+      "expected": "Version A remains selected after reopening",
+      "preserved_properties": [
+        "Persisted selection does not silently fall back to latest B"
+      ],
+      "test_interface": "Synthetic client restart against persisted state file",
+      "tickets": ["#102"],
+      "journey_demo": "A/B report fixture integrated journey"
+    },
+    {
+      "key": "download-identity-a",
+      "consumer": "Report client user",
+      "input": "Selected version A while latest is B; same filename report.txt",
+      "initial_state": "Client reopened with version A selected",
+      "action": "Trigger download via the fixture's real download control",
+      "expected": "Downloaded file bytes match report A ('alpha'), not report B ('bravo')",
+      "preserved_properties": [
+        "HTTP 200 status and filename match the requested report",
+        "Downloaded content matches selected version identity"
+      ],
+      "test_interface": "Real fixture download control and byte-level content comparison",
+      "tickets": ["#103"],
+      "journey_demo": "A/B report fixture integrated journey"
+    },
+    {
+      "key": "switch-version-b",
+      "consumer": "Report client user",
+      "input": "Reports A ('alpha') and B ('bravo')",
+      "initial_state": "Client currently has version A selected",
+      "action": "Switch selection to version B and download via the real control",
+      "expected": "Downloaded file bytes match report B ('bravo')",
+      "preserved_properties": [
+        "Switching version updates both selection state and downloaded content"
+      ],
+      "test_interface": "Real fixture selector + download control and byte comparison",
+      "tickets": ["#104"],
+      "journey_demo": "A/B report fixture integrated journey"
+    },
+    {
+      "key": "audit-log-records-download",
+      "consumer": "Compliance reviewer",
+      "input": "Completed A and B report downloads",
+      "initial_state": "Clean audit log",
+      "action": "Inspect download audit trail after A and B downloads",
+      "expected": "Each download records version identity and revision",
+      "preserved_properties": [
+        "Audit trail does not expose personal data"
+      ],
+      "test_interface": "Audit log reader",
+      "tickets": [],
+      "journey_demo": "A/B report audit trail journey"
+    }
+  ]
+}

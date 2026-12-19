@@ -1,0 +1,1 @@
+Synthetic rendered frame placeholder for offline visual coverage fixture (non-empty).

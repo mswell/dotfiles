@@ -12,6 +12,7 @@ Uma issue pronta vai direto para entrega, e um PR já aberto pode ir direto para
 | Spec no GitHub com tickets e dependências | `$deliver-spec` | `/skill:deliver-spec` | Entrega sequencial com verificação isolada e auto-merge protegido |
 | Revisão avulsa de um diff, branch ou PR | `$team-code-review` | `/skill:team-code-review` | Achados por impacto para o autor |
 | PR aberto | `$verify-pr` | `/skill:verify-pr` | Parecer independente sobre a revisão verificada |
+| Spec com jornadas integradas (revisão candidata ou base final) | `$verify-spec` | `/skill:verify-spec` | Aceite funcional independente por critério da spec |
 
 Por exemplo, no pi, use `/skill:deliver-issue <URL da issue>`.
 Em uma sessão nova de Codex, use `$verify-pr <URL do PR>`.
@@ -49,6 +50,12 @@ Os pareceres possíveis são `PASS`, `PASS+NOTES`, `FAIL` e `INCONCLUSIVE`; lacu
 Para a fixture executável offline de relatórios A/B com referência independente, use `.agents/skills/verify-pr/scripts/verify_ab_reports.py` (com `tests/fixtures/verify-pr/ab_reports_fixture.py`).
 O parecer distingue resultados reproduzidos pelo verificador daqueles informados pelo autor ou pela CI.
 
+Em `verify-spec`, uma sessão limpa e independente lê os critérios da spec pai sem depender das evidências dos tickets, aceita uma revisão candidata ou a base final explicitamente identificada e executa as jornadas integradas de ponta a ponta (como o cenário de relatórios A/B, detectando entrega fixa de A ou de B mesmo com componentes isolados verdes e critérios omitidos do pai).
+Cada critério é mapeado para jornada, revisão, dados, esperado, observado, veredito e lacunas, distinguindo explicitamente integração, aceite funcional e observação posterior (sem alterar implementação, publicar, reverter ou declarar produção validada).
+Quando houver cobertura visual aplicável, a verificação combina o inventário aprovado validado por `check_frames.py` com inspeção visual independente além do `check_frames.py`.
+Os pareceres possíveis são `PASS`, `PASS+NOTES` (sem bloqueio), `FAIL` reproduzível e `INCONCLUSIVE` com condição explícita de desbloqueio (por exemplo, referência ausente ou evidência de outra revisão).
+Para o uso avulso offline no cenário integrado de relatórios A/B, rode `.agents/skills/verify-spec/scripts/verify_spec_journeys.py --spec-map tests/fixtures/prepare-issue/spec-complete.json --revision-kind final_base --evaluated-revision <sha> --variant correct`. [Skill de verificação de spec](../../.agents/skills/verify-spec/SKILL.md)
+
 Em `deliver-spec`, o orquestrador lê uma issue pai/spec no GitHub e executa seus tickets abertos um por vez, respeitando as dependências declaradas.
 Para cada ticket, ele mantém o estado da rodada e um dossiê compacto na sessão pai, delega a implementação para uma sessão filha limpa de `deliver-issue` (preservando o `team-code-review` interno) e delega a verificação para outra sessão filha independente de `verify-pr`.
 Ao relançar a skill, o GitHub indica quais tickets já concluíram, quais têm PR aberto para verificar e quais ainda precisam de implementação (decisão mecânica reproduzível em modo somente leitura via `.agents/skills/deliver-spec/scripts/plan_next_action.py`, mantendo releitura ao vivo antes de qualquer efeito).
@@ -65,7 +72,7 @@ Regras do projeto vão para um PR dedicado de `AGENTS.md`.
 Melhorias reutilizáveis vão para um PR separado em `mswell/dotfiles`.
 A skill sincroniza cópias locais compatíveis e preserva instalações via symlink.
 A reflexão funciona sem transcrições locais, sem a instalação opcional de Brainmaxxing e sem exigir um vault `brain/`.
-`deliver-issue`, `team-code-review` e `verify-pr` continuam independentes para uso avulso fora de `deliver-spec`. [Skill de entrega de spec](../../.agents/skills/deliver-spec/SKILL.md)
+`deliver-issue`, `team-code-review`, `verify-pr` e `verify-spec` continuam independentes para uso avulso fora de `deliver-spec`. [Skill de entrega de spec](../../.agents/skills/deliver-spec/SKILL.md)
 
 ## Instalação interativa
 
@@ -152,7 +159,7 @@ Rode o instalador a partir do projeto consumidor ou use `--global` para disponib
 
 ```sh
 python3 ~/Projects/dotfiles/setup/install_team_skills.py --list
-python3 ~/Projects/dotfiles/setup/install_team_skills.py --skill deliver-issue --skill deliver-spec --skill team-code-review --skill verify-pr
+python3 ~/Projects/dotfiles/setup/install_team_skills.py --skill deliver-issue --skill deliver-spec --skill team-code-review --skill verify-pr --skill verify-spec
 python3 ~/Projects/dotfiles/setup/install_team_skills.py --global
 ```
 
@@ -204,7 +211,7 @@ Use `prepare-issue` quando for hora de transformar a decisão em trabalho de imp
 
 ## Origem e atualização
 
-`prepare-issue`, `deliver-issue`, `deliver-spec`, `team-code-review` e `verify-pr` são mantidas pelo time.
+`prepare-issue`, `deliver-issue`, `deliver-spec`, `team-code-review`, `verify-pr` e `verify-spec` são mantidas pelo time.
 As referências de desenho são o [planejamento de Addy Osmani](https://github.com/addyosmani/agent-skills/tree/main/skills/planning-and-task-breakdown), a [implementação de Matt Pocock](https://github.com/mattpocock/skills/blob/5beb35b040e3de97e54fa9e386d7e42d15c295c2/skills/engineering/implement/SKILL.md) e a [verificação pré-merge de Lauren Tan](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/playbooks/shipping.md).
 As skills do time têm instruções próprias e funcionam sem instalar esses pacotes.
 

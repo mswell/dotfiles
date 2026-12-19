@@ -1,0 +1,12 @@
+{
+  "inspected": true,
+  "revision": "abc1234",
+  "inspector": "independent-verifier",
+  "frames": [
+    {
+      "id": "frame-ab-selector",
+      "status": "fail",
+      "notes": "Download button overlaps version selector on mobile viewport."
+    }
+  ]
+}
