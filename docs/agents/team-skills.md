@@ -25,12 +25,15 @@ Quando o trabalho vier de uma spec pai, mapeie cada critério com chave estável
 Issues avulsas já completas continuam utilizáveis sem exigir uma spec.
 
 Em `deliver-issue`, a interface acordada na issue conduz o TDD: reproduzir o comportamento em um teste, vê-lo falhar pelo motivo esperado, fazer a menor mudança que o deixe verde e repetir por comportamento.
+Para bugs, registre antes da implementação a reprodução na interface acordada, a hipótese sustentada por evidência, a restrição histórica pertinente (ou a lacuna explícita quando a história for desconhecida) e o comportamento preservado.
+Quando existirem alternativas plausíveis, compare o menor experimento, custo, reversibilidade e impacto no produto em análise local (sem exigir arena, agentes paralelos ou três implementações); correções diretas pulam essa etapa (validável com `.agents/skills/deliver-issue/scripts/check_repro_brief.py`).
 A revisão do diff cobre a aderência à issue e às convenções do projeto.
 O autor exercita o caminho real e inclui a evidência no rascunho local ou no PR, conforme o pedido de entrega.
 Na entrega local, a skill indica o worktree e a branch de destino.
 
 Ao escolher a base e antes de publicar, a `deliver-issue` confere se a entrega depende de uma mudança que ainda está em um PR aberto.
-Se a #102 precisar de um contrato que só existe no #101, a skill mostra a dependência e sugere abrir a #102 com base na branch do #101.
+Em modo spec, uma dependência presente só em PR aberto retorna ao pai com o contrato ausente, sem trocar a base nem criar uma pilha.
+No modo avulso, se a #102 precisar de um contrato que só existe no #101, a skill mostra a dependência e sugere abrir a #102 com base na branch do #101.
 A base muda para a branch do PR pai quando você confirma o empilhamento.
 Quando o pai entra, o PR filho passa a apontar para o destino original em uma atualização posterior.
 Alterar o mesmo arquivo pode indicar risco de conflito. A sugestão de empilhar exige uma dependência concreta.
