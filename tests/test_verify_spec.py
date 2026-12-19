@@ -257,7 +257,120 @@ class VerifySpecJourneysTest(unittest.TestCase):
         self.assertEqual(visual_stale.returncode, 2, visual_stale.stdout + visual_stale.stderr)
         visual_stale_payload = json.loads(visual_stale.stdout)
         self.assertEqual(visual_stale_payload["verdict"], "INCONCLUSIVE")
+        self.assertFalse(visual_stale_payload["verdict_valid"])
+        self.assertFalse(visual_stale_payload["revision"]["matches"])
         self.assertIn("ffff000", visual_stale_payload["unlock_condition"])
+
+    def test_visual_inspection_edge_cases_and_duplicate_frame_ids(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+
+            # Duplicate frame ID where earlier entry failed and later passed -> INCONCLUSIVE (not PASS)
+            dup_inspection = tmp / "dup.json"
+            dup_inspection.write_text(
+                json.dumps(
+                    {
+                        "inspected": True,
+                        "revision": "abc1234",
+                        "frames": [
+                            {"id": "frame-ab-selector", "status": "fail", "notes": "broken"},
+                            {"id": "frame-ab-selector", "status": "pass", "notes": "ok"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            dup_res = self.run_verifier(
+                "--spec-map", str(SPEC_MAP),
+                "--fixture", str(FIXTURE),
+                "--reference-dir", str(REFERENCES),
+                "--revision-kind", "final_base",
+                "--evaluated-revision", "abc1234",
+                "--variant", "correct",
+                "--visual-inventory", str(VISUAL_DIR / "frames.json"),
+                "--visual-evidence", str(VISUAL_DIR / "evidence.json"),
+                "--visual-inspection", str(dup_inspection),
+                "--json",
+            )
+            self.assertEqual(dup_res.returncode, 2, dup_res.stdout + dup_res.stderr)
+            dup_payload = json.loads(dup_res.stdout)
+            self.assertEqual(dup_payload["verdict"], "INCONCLUSIVE")
+            self.assertIn("duplicate", dup_payload["reason"].lower())
+
+            # inspected=false -> INCONCLUSIVE
+            uninspected = tmp / "uninspected.json"
+            uninspected.write_text(
+                json.dumps({"inspected": False, "revision": "abc1234", "frames": []}),
+                encoding="utf-8",
+            )
+            uninsp_res = self.run_verifier(
+                "--spec-map", str(SPEC_MAP),
+                "--fixture", str(FIXTURE),
+                "--reference-dir", str(REFERENCES),
+                "--revision-kind", "final_base",
+                "--evaluated-revision", "abc1234",
+                "--variant", "correct",
+                "--visual-inventory", str(VISUAL_DIR / "frames.json"),
+                "--visual-evidence", str(VISUAL_DIR / "evidence.json"),
+                "--visual-inspection", str(uninspected),
+                "--json",
+            )
+            self.assertEqual(uninsp_res.returncode, 2, uninsp_res.stdout + uninsp_res.stderr)
+            self.assertEqual(json.loads(uninsp_res.stdout)["verdict"], "INCONCLUSIVE")
+
+            # Visual inspection without inventory/evidence -> INCONCLUSIVE
+            no_inv = self.run_verifier(
+                "--spec-map", str(SPEC_MAP),
+                "--fixture", str(FIXTURE),
+                "--reference-dir", str(REFERENCES),
+                "--revision-kind", "final_base",
+                "--evaluated-revision", "abc1234",
+                "--variant", "correct",
+                "--visual-inspection", str(VISUAL_DIR / "inspection-pass.json"),
+                "--json",
+            )
+            self.assertEqual(no_inv.returncode, 2, no_inv.stdout + no_inv.stderr)
+            self.assertEqual(json.loads(no_inv.stdout)["verdict"], "INCONCLUSIVE")
+
+    def test_malformed_spec_map_criteria_return_inconclusive_instead_of_crashing(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            for name, criteria in (
+                ("null-key.json", [{"key": None, "expected": "x"}]),
+                ("non-dict.json", ["not-a-dict"]),
+                ("dup-key.json", [{"key": "select-version-a"}, {"key": "select-version-a"}]),
+            ):
+                bad_map = tmp / name
+                bad_map.write_text(json.dumps({"spec": "#88", "criteria": criteria}), encoding="utf-8")
+                res = self.run_verifier(
+                    "--spec-map", str(bad_map),
+                    "--fixture", str(FIXTURE),
+                    "--reference-dir", str(REFERENCES),
+                    "--revision-kind", "final_base",
+                    "--evaluated-revision", "abc1234",
+                    "--variant", "correct",
+                    "--json",
+                )
+                self.assertEqual(res.returncode, 2, f"{name}: {res.stdout} {res.stderr}")
+                payload = json.loads(res.stdout)
+                self.assertEqual(payload["verdict"], "INCONCLUSIVE")
+                self.assertTrue(payload["unlock_condition"])
+
+    def test_not_integrated_status_has_distinct_layer_note(self):
+        res = self.run_verifier(
+            "--spec-map", str(SPEC_MAP),
+            "--fixture", str(FIXTURE),
+            "--reference-dir", str(REFERENCES),
+            "--revision-kind", "final_base",
+            "--integration-status", "not_integrated",
+            "--evaluated-revision", "abc1234",
+            "--variant", "correct",
+            "--json",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["layers"]["integration"]["status"], "not_integrated")
+        self.assertIn("not yet integrated", payload["layers"]["integration"]["note"].lower())
 
     def test_identical_references_and_human_readable_output(self):
         with tempfile.TemporaryDirectory() as same_dir:

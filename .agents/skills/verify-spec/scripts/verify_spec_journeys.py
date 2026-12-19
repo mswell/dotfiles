@@ -49,6 +49,26 @@ def load_spec_map(path: Path):
             "parent spec map has no criteria",
             "Populate the parent spec map with at least one acceptance criterion.",
         )
+    seen_keys = set()
+    for index, row in enumerate(criteria, 1):
+        if not isinstance(row, dict):
+            return None, (
+                f"invalid parent spec criterion at index {index}: expected JSON object",
+                "Ensure every entry in 'criteria' is a JSON object with a non-empty string 'key'.",
+            )
+        key = row.get("key")
+        if not non_empty_str(key):
+            return None, (
+                f"invalid parent spec criterion at index {index}: missing non-empty string 'key'",
+                "Ensure every entry in 'criteria' has a non-empty string 'key'.",
+            )
+        cleaned = key.strip()
+        if cleaned in seen_keys:
+            return None, (
+                f"duplicate parent spec criterion key: {cleaned}",
+                "Ensure every criterion in the parent spec map has a unique 'key'.",
+            )
+        seen_keys.add(cleaned)
     return data, None
 
 
@@ -201,6 +221,62 @@ def run_ab_integrated_journey(fixture: Path, variant: str, references: dict) -> 
     }
 
 
+def run_frame_inventory_check(inventory_path: Path, evidence_path: Path):
+    if CHECK_FRAMES_SCRIPT.is_file():
+        proc = subprocess.run(
+            [sys.executable, str(CHECK_FRAMES_SCRIPT), str(inventory_path), str(evidence_path)],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            return True, ""
+        return False, proc.stderr.strip() or proc.stdout.strip() or "check_frames.py failed"
+
+    # Standalone fallback when verify-spec is copied without deliver-spec's check_frames.py.
+    try:
+        frames_rows = json.loads(inventory_path.read_text(encoding="utf-8"))
+        evidence_rows = json.loads(evidence_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return False, str(exc)
+
+    if not isinstance(frames_rows, list) or not frames_rows:
+        return False, "frame: empty or invalid list"
+    if not isinstance(evidence_rows, list) or not evidence_rows:
+        return False, "evidence: empty or invalid list"
+
+    errors = []
+    frames = {}
+    for num, row in enumerate(frames_rows, 1):
+        if not isinstance(row, dict) or not (non_empty_str(row.get("id")) and non_empty_str(row.get("name"))):
+            return False, f"frame: invalid row {num}"
+        if row["id"] in frames:
+            errors.append(f"duplicate frame: {row['id']}")
+        frames[row["id"]] = row
+
+    evidence = {}
+    for num, row in enumerate(evidence_rows, 1):
+        if not isinstance(row, dict) or not all(non_empty_str(row.get(k)) for k in ("id", "name", "path")):
+            return False, f"evidence: invalid row {num}"
+        if row["id"] in evidence:
+            errors.append(f"duplicate evidence: {row['id']}")
+        evidence[row["id"]] = row
+
+    for key in sorted(frames.keys() - evidence.keys()):
+        errors.append(f"missing: {key}")
+    for key in sorted(evidence.keys() - frames.keys()):
+        errors.append(f"unexpected: {key}")
+    for key, row in evidence.items():
+        if key in frames and frames[key]["name"] != row["name"]:
+            errors.append(f"name mismatch: {key}")
+        capture = (evidence_path.parent / row["path"]).resolve()
+        if not capture.is_file() or not capture.stat().st_size:
+            errors.append(f"unavailable: {key} ({row['path']})")
+
+    if errors:
+        return False, "\n".join(errors)
+    return True, ""
+
+
 def evaluate_visual_coverage(
     inventory_path: Path,
     evidence_path: Path,
@@ -213,6 +289,7 @@ def evaluate_visual_coverage(
             "status": "not_applicable",
             "check_frames_ok": None,
             "visual_inspection_ok": None,
+            "revision_mismatch": False,
             "gaps": [],
             "reason": "",
             "unlock_condition": "",
@@ -232,6 +309,7 @@ def evaluate_visual_coverage(
             "status": "inconclusive",
             "check_frames_ok": False,
             "visual_inspection_ok": False,
+            "revision_mismatch": False,
             "gaps": gaps,
             "reason": gap,
             "unlock_condition": (
@@ -240,20 +318,15 @@ def evaluate_visual_coverage(
             ),
         }
 
-    proc = subprocess.run(
-        [sys.executable, str(CHECK_FRAMES_SCRIPT), str(inventory_path), str(evidence_path)],
-        capture_output=True,
-        text=True,
-    )
-    check_frames_ok = proc.returncode == 0
+    check_frames_ok, detail = run_frame_inventory_check(inventory_path, evidence_path)
     if not check_frames_ok:
-        detail = proc.stderr.strip() or proc.stdout.strip() or "check_frames.py failed"
         gaps.append(f"check_frames.py failed: {detail}")
         return {
             "applicable": True,
             "status": "inconclusive",
             "check_frames_ok": False,
             "visual_inspection_ok": False,
+            "revision_mismatch": False,
             "gaps": gaps,
             "reason": f"Approved visual frame inventory check failed: {detail}",
             "unlock_condition": "Ensure all approved inventory frames map to non-empty captured files and re-run.",
@@ -267,6 +340,7 @@ def evaluate_visual_coverage(
             "status": "inconclusive",
             "check_frames_ok": True,
             "visual_inspection_ok": False,
+            "revision_mismatch": False,
             "gaps": gaps,
             "reason": "check_frames.py passed, but visual inspection beyond check_frames.py is missing.",
             "unlock_condition": (
@@ -286,6 +360,7 @@ def evaluate_visual_coverage(
             "status": "inconclusive",
             "check_frames_ok": True,
             "visual_inspection_ok": False,
+            "revision_mismatch": False,
             "gaps": gaps,
             "reason": gap,
             "unlock_condition": "Provide a valid JSON visual inspection report.",
@@ -299,6 +374,7 @@ def evaluate_visual_coverage(
             "status": "inconclusive",
             "check_frames_ok": True,
             "visual_inspection_ok": False,
+            "revision_mismatch": False,
             "gaps": gaps,
             "reason": "Visual inspection report does not confirm that visual inspection was performed.",
             "unlock_condition": "Complete visual inspection beyond check_frames.py and set inspected=true.",
@@ -316,6 +392,7 @@ def evaluate_visual_coverage(
             "status": "inconclusive",
             "check_frames_ok": True,
             "visual_inspection_ok": False,
+            "revision_mismatch": True,
             "gaps": gaps,
             "reason": gap,
             "unlock_condition": f"Re-run visual inspection on evaluated revision {evaluated_revision}.",
@@ -331,15 +408,39 @@ def evaluate_visual_coverage(
             "status": "inconclusive",
             "check_frames_ok": True,
             "visual_inspection_ok": False,
+            "revision_mismatch": False,
             "gaps": gaps,
             "reason": gap,
             "unlock_condition": "Include per-frame visual inspection statuses for every approved frame ID.",
         }
 
     inspected_by_id = {}
+    duplicate_ids = []
     for row in inspected_rows:
         if isinstance(row, dict) and non_empty_str(row.get("id")):
-            inspected_by_id[row["id"]] = row
+            frame_id = row["id"].strip()
+            if frame_id in inspected_by_id:
+                duplicate_ids.append(frame_id)
+            else:
+                inspected_by_id[frame_id] = row
+
+    if duplicate_ids:
+        unique_dups = sorted(set(duplicate_ids))
+        gap = f"duplicate frame ID(s) in visual inspection: {', '.join(unique_dups)}"
+        gaps.append(gap)
+        return {
+            "applicable": True,
+            "status": "inconclusive",
+            "check_frames_ok": True,
+            "visual_inspection_ok": False,
+            "revision_mismatch": False,
+            "gaps": gaps,
+            "reason": gap,
+            "unlock_condition": (
+                f"Provide exactly one visual inspection entry per approved frame ID "
+                f"(resolve duplicate(s): {', '.join(unique_dups)})."
+            ),
+        }
 
     missing_ids = sorted(approved_ids - inspected_by_id.keys())
     if missing_ids:
@@ -350,12 +451,14 @@ def evaluate_visual_coverage(
             "status": "inconclusive",
             "check_frames_ok": True,
             "visual_inspection_ok": False,
+            "revision_mismatch": False,
             "gaps": gaps,
             "reason": gap,
             "unlock_condition": f"Inspect all missing approved frames ({', '.join(missing_ids)}) beyond check_frames.py.",
         }
 
     failed_frames = []
+    invalid_frames = []
     for frame_id in sorted(approved_ids):
         row = inspected_by_id[frame_id]
         status = row.get("status")
@@ -363,17 +466,7 @@ def evaluate_visual_coverage(
             note = row.get("notes") or "visual defect detected"
             failed_frames.append(f"{frame_id}: {note}")
         elif status != "pass":
-            gap = f"frame {frame_id} has invalid visual inspection status {status!r}"
-            gaps.append(gap)
-            return {
-                "applicable": True,
-                "status": "inconclusive",
-                "check_frames_ok": True,
-                "visual_inspection_ok": False,
-                "gaps": gaps,
-                "reason": gap,
-                "unlock_condition": f"Record 'pass' or 'fail' visual inspection status for frame {frame_id}.",
-            }
+            invalid_frames.append(f"frame {frame_id} has invalid visual inspection status {status!r}")
 
     if failed_frames:
         return {
@@ -381,9 +474,22 @@ def evaluate_visual_coverage(
             "status": "failed",
             "check_frames_ok": True,
             "visual_inspection_ok": False,
-            "gaps": failed_frames,
+            "revision_mismatch": False,
+            "gaps": failed_frames + invalid_frames,
             "reason": f"Visual inspection failed: {'; '.join(failed_frames)}",
             "unlock_condition": "",
+        }
+
+    if invalid_frames:
+        return {
+            "applicable": True,
+            "status": "inconclusive",
+            "check_frames_ok": True,
+            "visual_inspection_ok": False,
+            "revision_mismatch": False,
+            "gaps": invalid_frames,
+            "reason": "; ".join(invalid_frames),
+            "unlock_condition": "Record 'pass' or 'fail' visual inspection status for every approved frame.",
         }
 
     return {
@@ -391,6 +497,7 @@ def evaluate_visual_coverage(
         "status": "passed",
         "check_frames_ok": True,
         "visual_inspection_ok": True,
+        "revision_mismatch": False,
         "gaps": [],
         "reason": "Approved visual inventory and independent visual inspection passed.",
         "unlock_condition": "",
@@ -537,6 +644,11 @@ def build_base_payload(
     references=None,
     isolated_component_checks=None,
 ) -> dict:
+    integration_notes = {
+        "integrated": "Tickets are integrated on the evaluated final base.",
+        "candidate_unmerged": "Evaluated on a candidate revision prior to final integration.",
+        "not_integrated": "Spec tickets are not yet integrated on the target base.",
+    }
     payload = {
         "verdict": verdict,
         "verdict_valid": verdict_valid,
@@ -545,16 +657,12 @@ def build_base_payload(
             "kind": revision_kind,
             "evaluated_revision": evaluated_revision,
             "evidence_revision": evidence_revision,
-            "matches": bool(evaluated_revision) and evidence_revision == evaluated_revision,
+            "matches": bool(evaluated_revision) and evidence_revision == evaluated_revision and verdict_valid,
         },
         "layers": {
             "integration": {
                 "status": integration_status,
-                "note": (
-                    "Tickets are integrated on the evaluated final base."
-                    if integration_status == "integrated"
-                    else "Evaluated on a candidate revision prior to final integration."
-                ),
+                "note": integration_notes[integration_status],
             },
             "functional_acceptance": {
                 "verdict": verdict,
@@ -828,6 +936,7 @@ def main(argv=None) -> int:
     reason = "All parent spec criteria passed integrated verification on the evaluated revision."
     unlock_condition = ""
 
+    verdict_valid = True
     if failed_criteria:
         verdict = "FAIL"
         if omitted_criteria and set(failed_criteria) == set(omitted_criteria):
@@ -844,6 +953,8 @@ def main(argv=None) -> int:
         verdict = "INCONCLUSIVE"
         reason = visual_coverage["reason"]
         unlock_condition = visual_coverage["unlock_condition"]
+        if visual_coverage.get("revision_mismatch"):
+            verdict_valid = False
     elif notes:
         verdict = "PASS+NOTES"
         reason = "All parent spec criteria passed on the evaluated revision with non-blocking notes."
@@ -859,7 +970,7 @@ def main(argv=None) -> int:
     return emit(
         build_base_payload(
             verdict=verdict,
-            verdict_valid=True,
+            verdict_valid=verdict_valid,
             spec_id=spec_id,
             revision_kind=args.revision_kind,
             evaluated_revision=evaluated_revision,
