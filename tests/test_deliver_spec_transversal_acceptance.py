@@ -730,6 +730,36 @@ class DeliverSpecTransversalAcceptanceTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(res.stdout, baseline.stdout)
 
+    def test_pending_candidate_reconciles_unsynced_base_and_interrupted_correction(self):
+        for blocker, resumed_action in (("unsynced", "sync_base"), ("interrupted", "pause")):
+            with self.subTest(blocker=blocker):
+                snap = self.candidate_snapshot("PASS")
+                ticket = snap["tickets"][1]
+                request = ticket["linked_prs"][0]["merge_request"]
+                request.update(pending=True, attributable=True, cancelable=True, bound_to_head=True, expected_head="b1")
+                if blocker == "unsynced":
+                    snap["local_state"]["base_synced_to_remote"] = False
+                else:
+                    ticket["comments"].append({
+                        "id": "reservation",
+                        "kind": "correction_reservation",
+                        "author": snap["orchestrator_identity"],
+                        "spec": snap["spec"],
+                        "ticket": ticket["id"],
+                        "pr": "#105",
+                        "input_head": "b1",
+                        "attempt": 1,
+                    })
+                for pending, action in ((True, "cancel_pending_merge"), (False, resumed_action)):
+                    request["pending"] = pending
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["action"], action)
+                    self.assertIsNone(out["next_attempt"])
+                    if blocker == "interrupted":
+                        self.assertEqual(out["attempts_used"], 1)
+
     def test_pending_merge_canceled_when_candidate_spec_verification_missing(self):
         snap = self.load_fixture("candidate-ab-journey.json")
         snap["tickets"][1]["linked_prs"][0]["merge_request"] = {

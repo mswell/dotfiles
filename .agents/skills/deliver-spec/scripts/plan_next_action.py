@@ -375,6 +375,13 @@ def analyze_records(snapshot, ticket):
     }
 
 
+def interrupted_attempt(rec, pr_head):
+    latest = max(rec["reservations"], default=None)
+    if latest is None or latest in rec["outcomes"]:
+        return None
+    return latest if rec["reservations"][latest].get("input_head") == pr_head else None
+
+
 def ticket_unblocked(ticket, completed_ids):
     if ticket.get("external_dependencies"):
         return False
@@ -1029,6 +1036,7 @@ def plan_next_action(snapshot):
     harness = snapshot.get("harness") if isinstance(snapshot.get("harness"), dict) else {}
     isolation_available = harness.get("verifier_isolation_available") is True
     local_state = snapshot.get("local_state") or {}
+    base_synced = local_state.get("base_synced_to_remote", True) is not False
 
     tickets = sorted(snapshot.get("tickets", []), key=lambda t: natural_key(t["id"]))
     tickets_by_id = {t["id"]: t for t in tickets}
@@ -1070,6 +1078,17 @@ def plan_next_action(snapshot):
                 continue
             pr_id = pr.get("id")
             pr_head = pr.get("head")
+            if not is_nonempty_str(pr_id):
+                return build_decision(
+                    snapshot,
+                    "pause",
+                    "ambiguous_pr_link",
+                    ticket=tid,
+                    head=pr_head,
+                    attempts_used=rec["attempts_used"],
+                    evidence=[f"Pending merge on ticket {tid} is missing its PR identifier"],
+                    unlock_condition=f"Identify the PR with the pending request on ticket {tid} before resuming.",
+                )
             expected_head = mr.get("expected_head")
             # Match the request's head, which can differ from the current PR after a push.
             matching_intents = sorted(
@@ -1110,7 +1129,7 @@ def plan_next_action(snapshot):
             ci = pr.get("ci") or {}
             ci_green_current = ci.get("head") == pr_head and ci.get("status") == "green"
             bound_to_head = mr.get("bound_to_head", True) is not False and harness.get("deferred_merge_bound_to_head", True) is not False
-            head_matches = expected_head is not None and expected_head == pr_head
+            head_matches = is_nonempty_str(expected_head) and expected_head == pr_head
 
             if (
                 attributable
@@ -1120,6 +1139,8 @@ def plan_next_action(snapshot):
                 and not rec["active_pauses"]
                 and not rec["blocked_outcomes"]
                 and not rec["conflicts"]
+                and interrupted_attempt(rec, pr_head) is None
+                and base_synced
                 and head_matches
                 and bound_to_head
                 and isolation_available
@@ -1170,7 +1191,10 @@ def plan_next_action(snapshot):
                     unlock_condition=f"Manually cancel or resolve the pending merge request on {pr_id} before resuming.",
                 )
 
-            if not head_matches:
+            if not is_nonempty_str(expected_head) or not is_nonempty_str(pr_head):
+                reason = "pending_merge_head_unknown"
+                detail = f"Pending merge on {pr_id} lacks a confirmed request or PR head"
+            elif not head_matches:
                 reason = "pending_merge_stale_head"
                 detail = f"PR {pr_id} head moved from merge-intent head {expected_head} to {pr_head}"
             elif not unblocked:
@@ -1376,7 +1400,7 @@ def plan_next_action(snapshot):
             ],
         )
 
-    if local_state.get("base_synced_to_remote", True) is False:
+    if not base_synced:
         return build_decision(
             snapshot,
             "sync_base",
@@ -1591,27 +1615,26 @@ def plan_next_action(snapshot):
         )
 
     # Interrupted attempt without delivery result on unchanged head.
-    if rec["reservations"]:
-        latest_attempt = max(rec["reservations"].keys())
+    latest_attempt = interrupted_attempt(rec, pr_head)
+    if latest_attempt is not None:
         latest_res = rec["reservations"][latest_attempt]
-        if latest_attempt not in rec["outcomes"] and pr_head == latest_res.get("input_head"):
-            return build_decision(
-                snapshot,
-                "pause",
-                "interrupted_attempt_without_result",
-                ticket=tid,
-                pr=pr_id,
-                head=pr_head,
-                attempts_used=rec["attempts_used"],
-                evidence=[
-                    f"Correction attempt {latest_attempt} ({latest_res.get('id')}) reserved on {pr_id}@{pr_head} "
-                    f"has no confirmed outcome and head is unchanged"
-                ],
-                unlock_condition=(
-                    f"Reconcile interrupted correction attempt {latest_attempt} on {pr_id}@{pr_head} "
-                    f"(record outcome or push a new head) before resuming."
-                ),
-            )
+        return build_decision(
+            snapshot,
+            "pause",
+            "interrupted_attempt_without_result",
+            ticket=tid,
+            pr=pr_id,
+            head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=[
+                f"Correction attempt {latest_attempt} ({latest_res.get('id')}) reserved on {pr_id}@{pr_head} "
+                f"has no confirmed outcome and head is unchanged"
+            ],
+            unlock_condition=(
+                f"Reconcile interrupted correction attempt {latest_attempt} on {pr_id}@{pr_head} "
+                f"(record outcome or push a new head) before resuming."
+            ),
+        )
 
     if not isolation_available:
         return build_decision(

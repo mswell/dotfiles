@@ -857,6 +857,35 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
                     self.assertEqual(out["reason"], "unattributable_pending_merge")
                     self.assertTrue(out["unlock_condition"])
 
+    def test_pending_merge_without_a_pr_identifier_pauses_before_wait_or_cancel(self):
+        for isolation in (True, False):
+            with self.subTest(isolation=isolation):
+                snap = self.load_fixture("pending-merge-reconciliation.json")
+                snap["harness"]["verifier_isolation_available"] = isolation
+                ticket = snap["tickets"][1]
+                pr = ticket["linked_prs"][0]
+                pr["head"] = pr["ci"]["head"] = "b1"
+                del pr["id"], pr["merge_request"]["attributable"]
+                for comment in ticket["comments"]:
+                    del comment["pr"]
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], "pause")
+                self.assertEqual(out["pause_target"], "ticket")
+                self.assertTrue(out["unlock_condition"])
+
+    def test_matching_empty_heads_cannot_validate_a_pending_merge(self):
+        snap = self.load_fixture("pending-merge-reconciliation.json")
+        ticket = snap["tickets"][1]
+        pr = ticket["linked_prs"][0]
+        pr["head"] = pr["ci"]["head"] = pr["merge_request"]["expected_head"] = ""
+        for comment in ticket["comments"]:
+            comment["head"] = ""
+        res = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["action"], "cancel_pending_merge")
+
     def test_pending_merge_valid_waits_for_merge_and_rejects_wrong_base_or_unverified_link(self):
         snap = self.load_fixture("pending-merge-reconciliation.json")
         # Align head with merge_intent b1 and green CI on b1 -> wait_for_merge
