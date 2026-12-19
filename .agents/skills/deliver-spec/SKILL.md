@@ -54,10 +54,14 @@ If that capability is unconfirmed, pause even when an earlier verdict passed.
 Recheck the same conditions before recommending `wait_for_merge`.
 Pause on the ticket if the pending request lacks a PR identifier.
 Do not wait on an empty head, an out-of-sync base or a correction interrupted on the same head without an outcome.
+Before waiting for a deferred merge, require an explicit guarantee that the pending request stays bound to the verified head through merge.
+At least one of `merge_request.bound_to_head` and `harness.deferred_merge_bound_to_head` must be present and every supplied value must be `true`.
 For an unsafe pending request, recommend `cancel_pending_merge` only if it belongs to this loop and `merge_request.cancelable` is explicitly true.
 When `merge_request.attributable` is absent, infer ownership only from an unresolved `merge_intent` for that PR with a recorded head matching the request's `expected_head` when supplied.
 Otherwise pause for manual reconciliation.
 
+Use a candidate verdict only when `evaluated_revision` matches the current PR head and `base_head` matches the current base.
+If the record also supplies `head`, it must agree with `evaluated_revision`.
 For a candidate `FAIL`, record `attributable_to_open_pr` as a boolean.
 The planner also reads the legacy simulator field `attributable_to_pr`.
 Every current candidate failure must have at least one of these fields and all supplied values must be `true` to propose a correction.
@@ -68,6 +72,7 @@ The planner reports the highest valid count across attributable reservations, ou
 An active pause still blocks work.
 Reconcile unknown or invalid counts, active counts that differ from reservations and any count above the highest reservation before resuming.
 An older resolved pause with a lower count preserves later reservations.
+Check every correction outcome against the PR of its reservation, including duplicate reports for the same attempt.
 If both a reservation and its outcome report `input_head`, reconcile any mismatch before resuming.
 
 ## Deliver in a fresh session

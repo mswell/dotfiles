@@ -730,6 +730,34 @@ class DeliverSpecTransversalAcceptanceTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(res.stdout, baseline.stdout)
 
+    def test_candidate_head_must_agree_with_evaluated_revision_before_merge_or_retry(self):
+        for verdict, head, pending, expected in (
+            ("PASS", "b0", False, "verify_spec_candidate"),
+            ("FAIL", "b0", False, "verify_spec_candidate"),
+            ("PASS", "b0", True, "cancel_pending_merge"),
+            ("PASS", "b1", True, "wait_for_merge"),
+            ("FAIL", "b1", False, "correct_pr"),
+            ("PASS", None, False, "merge_pr"),  # Legacy record with evaluated_revision only.
+        ):
+            with self.subTest(verdict=verdict, head=head, pending=pending):
+                snap = self.candidate_snapshot(verdict)
+                ticket = snap["tickets"][1]
+                candidate = ticket["comments"][-1]
+                candidate["attributable_to_open_pr"] = True
+                if head is not None:
+                    candidate["head"] = head
+                if pending:
+                    request = ticket["linked_prs"][0]["merge_request"]
+                    request.update(pending=True, attributable=True, cancelable=True, bound_to_head=True, expected_head="b1")
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 0)
+                self.assertEqual(out["next_attempt"], 1 if expected == "correct_pr" else None)
+                if expected == "verify_spec_candidate":
+                    self.assertEqual(out["reason"], "candidate_spec_evidence_invalidated")
+
     def test_pending_candidate_reconciles_unsynced_base_and_interrupted_correction(self):
         for blocker, resumed_action in (("unsynced", "sync_base"), ("interrupted", "pause")):
             with self.subTest(blocker=blocker):

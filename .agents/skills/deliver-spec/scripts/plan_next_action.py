@@ -349,7 +349,13 @@ def analyze_records(snapshot, ticket):
                 f"correction_outcome for attempt {attempt} on ticket {ticket['id']} has no matching reservation"
             )
             continue
-        reserved_head = reservations[attempt].get("input_head")
+        reservation = reservations[attempt]
+        if reservation.get("pr") != outcome.get("pr"):
+            conflicts.append(
+                f"Conflicting PR for attempt {attempt} on ticket {ticket['id']}: "
+                f"reserved {reservation.get('pr')}, reported {outcome.get('pr')}"
+            )
+        reserved_head = reservation.get("input_head")
         reported_head = outcome.get("input_head")
         if is_nonempty_str(reserved_head) and is_nonempty_str(reported_head) and reserved_head != reported_head:
             conflicts.append(
@@ -604,7 +610,8 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
         eval_rev = c.get("evaluated_revision")
         rec_base = c.get("base_head")
         base_stale = rec_base != current_base_head
-        if eval_rev != pr_head or base_stale:
+        head_conflict = "head" in c and c["head"] != eval_rev
+        if eval_rev != pr_head or head_conflict or base_stale:
             had_stale = True
             continue
         fresh_records.append(c)
@@ -1140,7 +1147,12 @@ def plan_next_action(snapshot):
             candidate_ok = candidate_gate is None
             ci = pr.get("ci") or {}
             ci_green_current = ci.get("head") == pr_head and ci.get("status") == "green"
-            bound_to_head = mr.get("bound_to_head", True) is not False and harness.get("deferred_merge_bound_to_head", True) is not False
+            binding_flags = [
+                source[key]
+                for source, key in ((mr, "bound_to_head"), (harness, "deferred_merge_bound_to_head"))
+                if key in source
+            ]
+            bound_to_head = bool(binding_flags) and all(value is True for value in binding_flags)
             head_matches = is_nonempty_str(expected_head) and expected_head == pr_head
 
             if (

@@ -618,6 +618,43 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
                 else:
                     self.assertEqual(out["next_attempt"], 2)
 
+    def test_outcome_must_match_the_reserved_pr_even_with_duplicate_reports(self):
+        for reported_pr, duplicate, expected in (
+            ("#102", False, "pause"),
+            ("#102", True, "pause"),
+            ("#109", True, "pause"),
+            ("#105", True, "correct_pr"),
+        ):
+            with self.subTest(reported_pr=reported_pr, duplicate=duplicate):
+                snap = self.load_fixture("two-corrections-exhausted.json")
+                ticket = snap["tickets"][1]
+                pr = ticket["linked_prs"][0]
+                pr["head"] = pr["ci"]["head"] = "b1"
+                if reported_pr != pr["id"]:
+                    ticket["linked_prs"].append({
+                        "id": reported_pr, "state": "closed", "base": "master", "merged": False, "head": "b2",
+                    })
+                ticket["comments"] = [
+                    c for c in ticket["comments"] if c["id"] in ("c-v-b1", "c-res-1", "c-out-1")
+                ]
+                outcome = next(c for c in ticket["comments"] if c["kind"] == "correction_outcome")
+                if duplicate:
+                    ticket["comments"].append(dict(outcome, id="c-out-1-copy"))
+                outcome["pr"] = reported_pr
+
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                if expected == "pause":
+                    self.assertEqual(out["reason"], "conflicting_orchestration_records")
+                    self.assertIsNone(out["next_attempt"])
+                    self.assertTrue(out["unlock_condition"])
+                    self.assertTrue(any(pr["id"] in e and reported_pr in e for e in out["evidence"]))
+                else:
+                    self.assertEqual(out["next_attempt"], 2)
+
     def test_interrupted_second_attempt_that_pushed_b3_verifies_b3_keeping_two_attempts(self):
         snap = self.load_fixture("two-corrections-exhausted.json")
         # Remove c-v-b3 so b3 has not been verified yet after restart
@@ -911,6 +948,43 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
         res = self.run_planner(self.write_snapshot(snap))
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(json.loads(res.stdout)["action"], "cancel_pending_merge")
+
+    def test_wait_for_merge_requires_explicit_consistent_head_binding(self):
+        for request_flag, harness_flag, cancelable, expected in (
+            ("absent", "absent", True, "cancel_pending_merge"),
+            ("absent", "absent", False, "pause"),
+            ("absent", None, True, "cancel_pending_merge"),
+            (1, "absent", True, "cancel_pending_merge"),
+            ("true", True, True, "cancel_pending_merge"),
+            (True, False, True, "cancel_pending_merge"),
+            (True, "absent", True, "wait_for_merge"),
+            ("absent", True, True, "wait_for_merge"),
+            (True, True, True, "wait_for_merge"),
+        ):
+            with self.subTest(request=request_flag, harness=harness_flag, cancelable=cancelable):
+                snap = self.load_fixture("pending-merge-reconciliation.json")
+                pr = snap["tickets"][1]["linked_prs"][0]
+                pr["head"] = pr["ci"]["head"] = "b1"
+                request = pr["merge_request"]
+                request["cancelable"] = cancelable
+                if request_flag == "absent":
+                    del request["bound_to_head"]
+                else:
+                    request["bound_to_head"] = request_flag
+                if harness_flag == "absent":
+                    del snap["harness"]["deferred_merge_bound_to_head"]
+                else:
+                    snap["harness"]["deferred_merge_bound_to_head"] = harness_flag
+
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertIsNone(out["next_attempt"])
+                if expected == "cancel_pending_merge":
+                    self.assertEqual(out["reason"], "pending_merge_unbound_head")
+                elif expected == "pause":
+                    self.assertEqual(out["reason"], "uncancelable_pending_merge")
 
     def test_pending_merge_valid_waits_for_merge_and_rejects_wrong_base_or_unverified_link(self):
         snap = self.load_fixture("pending-merge-reconciliation.json")
