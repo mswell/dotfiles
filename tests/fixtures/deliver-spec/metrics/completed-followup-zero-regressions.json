@@ -1,0 +1,76 @@
+{
+  "spec": "#88",
+  "window": {
+    "label": "spec-88-clean-followup",
+    "start": "2026-12-01T00:00:00Z",
+    "end": "2026-12-15T00:00:00Z",
+    "status": "complete"
+  },
+  "orchestration_identities": ["deliver-spec-bot"],
+  "tickets": [
+    {
+      "id": "#90",
+      "accepted": true,
+      "accepted_revision": "rev-90-clean",
+      "duration": {"value": 10, "unit": "minutes"},
+      "cost": {"value": 0.8, "unit": "USD"}
+    },
+    {
+      "id": "#91",
+      "accepted": true,
+      "accepted_revision": "rev-91-clean",
+      "duration": {"value": 20, "unit": "minutes"},
+      "cost": {"value": 1.2, "unit": "USD"}
+    }
+  ],
+  "entries": [
+    {
+      "id": "v-90",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#90",
+      "pr": "#101",
+      "revision": "rev-90-clean",
+      "stage": "verification",
+      "attempt": 0,
+      "verdict": "PASS",
+      "evidence": "verify-pr passed on rev-90-clean"
+    },
+    {
+      "id": "v-91",
+      "author": "deliver-spec-bot",
+      "spec": "#88",
+      "ticket": "#91",
+      "pr": "#102",
+      "revision": "rev-91-clean",
+      "stage": "verification",
+      "attempt": 0,
+      "verdict": "PASS",
+      "evidence": "verify-pr passed on rev-91-clean"
+    }
+  ],
+  "follow_ups": [
+    {
+      "id": "fw-clean-1",
+      "spec": "#88",
+      "ticket": "#90",
+      "journey_id": "J1-ab-download",
+      "revision": "rev-90-clean",
+      "window_start": "2026-12-15T00:00:00Z",
+      "window_end": "2026-12-22T00:00:00Z",
+      "window_status": "complete",
+      "regressions": []
+    },
+    {
+      "id": "fw-clean-2",
+      "spec": "#88",
+      "ticket": "#91",
+      "journey_id": "J2-ab-switch",
+      "revision": "rev-91-clean",
+      "window_start": "2026-12-15T00:00:00Z",
+      "window_end": "2026-12-22T00:00:00Z",
+      "window_status": "complete",
+      "regressions": []
+    }
+  ]
+}

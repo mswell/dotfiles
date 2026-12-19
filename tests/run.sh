@@ -15,6 +15,7 @@ python3 tests/test_team_code_review.py
 python3 tests/test_verify_pr.py
 python3 tests/test_deliver_spec_dossier.py
 python3 tests/test_deliver_spec_learning_routing.py
+python3 tests/test_deliver_spec_metrics.py
 python3 tests/test_deliver_spec_queue_planner.py
 python3 tests/test_deliver_spec_transversal_acceptance.py
 python3 tests/test_verify_spec.py
