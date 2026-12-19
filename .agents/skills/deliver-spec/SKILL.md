@@ -72,8 +72,13 @@ The planner reports the highest valid count across attributable reservations, ou
 An active pause still blocks work.
 Reconcile unknown or invalid counts, active counts that differ from reservations and any count above the highest reservation before resuming.
 An older resolved pause with a lower count preserves later reservations.
-Check every correction outcome against the PR of its reservation, including duplicate reports for the same attempt.
-If both a reservation and its outcome report `input_head`, reconcile any mismatch before resuming.
+Require the same explicit, nonempty PR identifier on the reservation and every outcome for that attempt.
+Missing, null or blank identifiers require reconciliation and preserve the recorded attempt count.
+Compare all reported `input_head` values across the reservation and duplicate outcomes.
+Legacy records may omit the input revision when another record for that attempt supplies it and all known values agree.
+Every outcome needs a disposition of `success`, `stale` or `blocked`.
+A successful outcome must identify its `resulting_head`.
+After an interruption without an outcome, only a changed head on the reserved PR allows fresh verification.
 
 ## Deliver in a fresh session
 

@@ -221,7 +221,8 @@ def attributable_comments(snapshot, ticket):
         if comment.get("ticket") != tid:
             continue
         c_pr = comment.get("pr")
-        if c_pr is not None and linked_pr_ids and c_pr not in linked_pr_ids:
+        # An incomplete PR field must not erase an attempt or a ticket pause.
+        if is_nonempty_str(c_pr) and linked_pr_ids and c_pr not in linked_pr_ids:
             continue
         result.append(comment)
 
@@ -245,7 +246,8 @@ def analyze_records(snapshot, ticket):
 
     reservations = {}
     outcomes = {}
-    outcome_records = []
+    input_heads = {}
+    correction_prs = {}
     verifications = {}
     delivery_outcomes = {}
     merge_intents = []
@@ -275,48 +277,43 @@ def analyze_records(snapshot, ticket):
             if disp == "blocked" and c.get("resolved", False) is not True:
                 blocked_outcomes.append(c)
 
-        elif kind == "correction_reservation":
+        elif kind in ("correction_reservation", "correction_outcome"):
             attempt = c.get("attempt")
-            if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1 or attempt > MAX_CORRECTION_ATTEMPTS:
-                conflicts.append(
-                    f"Invalid correction_reservation attempt '{attempt}' on ticket {ticket['id']} ({cid})"
-                )
+            if type(attempt) is not int or not 1 <= attempt <= MAX_CORRECTION_ATTEMPTS:
+                conflicts.append(f"Invalid {kind} attempt '{attempt}' on ticket {ticket['id']} ({cid})")
                 continue
             max_attempt = max(max_attempt, attempt)
-            if attempt in reservations:
-                prev = reservations[attempt]
-                if prev.get("input_head") != c.get("input_head") or prev.get("pr") != c.get("pr"):
+
+            # Collect evidence before deduplication. A legacy report may omit the input revision.
+            heads = input_heads.setdefault(attempt, set())
+            if is_nonempty_str(c.get("input_head")):
+                heads.add(c["input_head"])
+            if is_nonempty_str(c.get("pr")):
+                correction_prs.setdefault(attempt, set()).add(c["pr"])
+            else:
+                conflicts.append(f"Missing PR for {kind} on ticket {ticket['id']} ({cid})")
+
+            if kind == "correction_reservation":
+                prev = reservations.setdefault(attempt, c)
+                if prev.get("input_head") != c.get("input_head"):
                     conflicts.append(
                         f"Conflicting correction_reservation for attempt {attempt} on ticket {ticket['id']}: "
                         f"{prev.get('id')} vs {cid}"
                     )
             else:
-                reservations[attempt] = c
-
-        elif kind == "correction_outcome":
-            attempt = c.get("attempt")
-            if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1 or attempt > MAX_CORRECTION_ATTEMPTS:
-                conflicts.append(
-                    f"Invalid correction_outcome attempt '{attempt}' on ticket {ticket['id']} ({cid})"
-                )
-                continue
-            max_attempt = max(max_attempt, attempt)
-            outcome_records.append(c)
-            if attempt in outcomes:
-                prev = outcomes[attempt]
-                if (
-                    prev.get("disposition") != c.get("disposition")
-                    or prev.get("resulting_head") != c.get("resulting_head")
-                    or prev.get("pr") != c.get("pr")
-                ):
+                disp = c.get("disposition")
+                if disp not in ("success", "stale", "blocked"):
+                    conflicts.append(f"Invalid correction_outcome disposition on ticket {ticket['id']} ({cid})")
+                elif disp == "success" and not is_nonempty_str(c.get("resulting_head")):
+                    conflicts.append(f"Missing resulting_head for successful correction on ticket {ticket['id']} ({cid})")
+                prev = outcomes.setdefault(attempt, c)
+                if prev.get("disposition") != disp or prev.get("resulting_head") != c.get("resulting_head"):
                     conflicts.append(
                         f"Conflicting correction_outcome for attempt {attempt} on ticket {ticket['id']}: "
                         f"{prev.get('id')} vs {cid}"
                     )
-            else:
-                outcomes[attempt] = c
-            if c.get("disposition") == "blocked" and c.get("resolved", False) is not True:
-                blocked_outcomes.append(c)
+                if disp == "blocked" and c.get("resolved", False) is not True:
+                    blocked_outcomes.append(c)
 
         elif kind == "verification":
             verdict = c.get("verdict")
@@ -341,26 +338,24 @@ def analyze_records(snapshot, ticket):
             else:
                 verifications[key] = c
 
-    # Check every report before relying on one outcome per attempt.
-    for outcome in outcome_records:
-        attempt = outcome["attempt"]
+    open_pr_ids = [
+        pr.get("id") for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")
+    ]
+    for attempt, heads in input_heads.items():
         if attempt not in reservations:
             conflicts.append(
                 f"correction_outcome for attempt {attempt} on ticket {ticket['id']} has no matching reservation"
             )
-            continue
-        reservation = reservations[attempt]
-        if reservation.get("pr") != outcome.get("pr"):
+        elif attempt not in outcomes and open_pr_ids and reservations[attempt].get("pr") not in open_pr_ids:
+            conflicts.append(f"Interrupted attempt {attempt} on ticket {ticket['id']} has no matching open PR")
+        prs = correction_prs.get(attempt, set())
+        if len(prs) > 1:
+            conflicts.append(f"Conflicting PRs for attempt {attempt} on ticket {ticket['id']}: {', '.join(sorted(prs))}")
+        if not heads:
+            conflicts.append(f"Missing input_head for attempt {attempt} on ticket {ticket['id']}")
+        elif len(heads) > 1:
             conflicts.append(
-                f"Conflicting PR for attempt {attempt} on ticket {ticket['id']}: "
-                f"reserved {reservation.get('pr')}, reported {outcome.get('pr')}"
-            )
-        reserved_head = reservation.get("input_head")
-        reported_head = outcome.get("input_head")
-        if is_nonempty_str(reserved_head) and is_nonempty_str(reported_head) and reserved_head != reported_head:
-            conflicts.append(
-                f"Conflicting input_head for attempt {attempt} on ticket {ticket['id']}: "
-                f"reserved {reserved_head}, reported {reported_head}"
+                f"Conflicting input_head for attempt {attempt} on ticket {ticket['id']}: {', '.join(sorted(heads))}"
             )
 
     highest_reserved = max(reservations, default=0)

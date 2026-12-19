@@ -657,6 +657,160 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
                 else:
                     self.assertEqual(out["next_attempt"], 2)
 
+    def correction_snapshot(self, head="b1", pending=False):
+        snap = self.load_fixture("two-corrections-exhausted.json")
+        ticket = snap["tickets"][1]
+        ticket["comments"] = [
+            c for c in ticket["comments"] if c.get("attempt") == 1 or c.get("head") == head
+        ]
+        pr = ticket["linked_prs"][0]
+        pr["head"] = pr["ci"]["head"] = head
+        if pending:
+            pr["merge_request"].update(
+                pending=True, expected_head=head, attributable=True, cancelable=True, bound_to_head=True
+            )
+        ticket["linked_prs"].append({
+            "id": "#106", "state": "closed", "base": "master", "merged": False, "head": "b2",
+        })
+        return snap
+
+    def test_missing_correction_pr_preserves_attempt_and_blocks_retry_merge_and_wait(self):
+        for value in ("omitted", None, "", "  "):
+            for head, pending in (("b1", False), ("b2", False), ("b2", True)):
+                with self.subTest(pr=value, head=head, pending=pending):
+                    snap = self.correction_snapshot(head, pending)
+                    for comment in snap["tickets"][1]["comments"]:
+                        if comment.get("attempt") == 1:
+                            if value == "omitted":
+                                del comment["pr"]
+                            else:
+                                comment["pr"] = value
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["attempts_used"], 1)
+                    self.assertEqual(out["action"], "cancel_pending_merge" if pending else "pause")
+                    self.assertEqual((out["pr"], out["head"]), ("#105", head))
+                    self.assertIsNone(out["next_attempt"])
+                    if not pending:
+                        self.assertIn("PR", " ".join(out["evidence"]))
+                        self.assertTrue(out["unlock_condition"])
+
+    def test_legacy_reservation_cannot_hide_conflicting_input_heads_in_duplicate_outcomes(self):
+        for duplicate_head, expected in (("b1", "correct_pr"), ("other", "pause")):
+            with self.subTest(duplicate_head=duplicate_head):
+                snap = self.correction_snapshot()
+                comments = snap["tickets"][1]["comments"]
+                reservation = next(c for c in comments if c["kind"] == "correction_reservation")
+                outcome = next(c for c in comments if c["kind"] == "correction_outcome")
+                del reservation["input_head"]
+                comments.append(dict(outcome, id="c-out-2-copy", input_head=duplicate_head))
+                # The first report in canonical order is also missing its input.
+                legacy = dict(outcome, id="c-out-0")
+                del legacy["input_head"]
+                comments.append(legacy)
+
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertEqual(out["next_attempt"], 2 if expected == "correct_pr" else None)
+                if expected == "pause":
+                    self.assertIn("input_head", " ".join(out["evidence"]))
+                comments.reverse()
+                self.assertEqual(self.run_planner(self.write_snapshot(snap)).stdout, res.stdout)
+
+    def test_correction_outcome_needs_a_valid_disposition_to_resume(self):
+        for disposition, expected in (
+            ("omitted", "pause"), (None, "pause"), ("", "pause"), ("unknown", "pause"),
+            ("blocked", "pause"), ("stale", "merge_pr"), ("success", "merge_pr"),
+        ):
+            with self.subTest(disposition=disposition):
+                snap = self.correction_snapshot("b2")
+                comments = snap["tickets"][1]["comments"]
+                outcome = next(c for c in comments if c["kind"] == "correction_outcome")
+                if disposition == "omitted":
+                    del outcome["disposition"]
+                else:
+                    outcome["disposition"] = disposition
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertIsNone(out["next_attempt"])
+                if disposition == "blocked":
+                    self.assertEqual(out["reason"], "blocked_outcome_pending_pause")
+                elif expected == "pause":
+                    self.assertIn("disposition", " ".join(out["evidence"]))
+
+    def test_only_a_successful_correction_requires_a_resulting_head(self):
+        for disposition, value, expected in (
+            ("success", "omitted", "pause"), ("success", None, "pause"), ("success", "  ", "pause"),
+            ("stale", "omitted", "correct_pr"), ("blocked", "omitted", "pause"),
+        ):
+            with self.subTest(disposition=disposition, resulting_head=value):
+                snap = self.correction_snapshot()
+                comments = snap["tickets"][1]["comments"]
+                outcome = next(c for c in comments if c["kind"] == "correction_outcome")
+                outcome["disposition"] = disposition
+                if value == "omitted":
+                    del outcome["resulting_head"]
+                else:
+                    outcome["resulting_head"] = value
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                if disposition == "success":
+                    self.assertIsNone(out["next_attempt"])
+                    self.assertIn("resulting_head", " ".join(out["evidence"]))
+                elif disposition == "blocked":
+                    self.assertEqual(out["reason"], "blocked_outcome_pending_pause")
+
+    def test_correction_requires_at_least_one_known_input_even_if_interrupted(self):
+        for interrupted in (False, True):
+            for pending in (False, True):
+                with self.subTest(interrupted=interrupted, pending=pending):
+                    snap = self.correction_snapshot("b2", pending)
+                    ticket = snap["tickets"][1]
+                    if interrupted:
+                        ticket["comments"] = [c for c in ticket["comments"] if c["kind"] != "correction_outcome"]
+                    for comment in ticket["comments"]:
+                        if comment.get("attempt") == 1:
+                            comment["input_head"] = "" if interrupted else None
+                    res = self.run_planner(self.write_snapshot(snap))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    out = json.loads(res.stdout)
+                    self.assertEqual(out["action"], "cancel_pending_merge" if pending else "pause")
+                    self.assertEqual(out["attempts_used"], 1)
+                    self.assertIsNone(out["next_attempt"])
+                    if not pending:
+                        self.assertIn("input_head", " ".join(out["evidence"]))
+
+    def test_interrupted_correction_requires_movement_on_the_reserved_pr(self):
+        for reserved_pr, pending, expected in (
+            ("#105", False, "merge_pr"), ("#106", False, "pause"),
+            ("#105", True, "wait_for_merge"), ("#106", True, "cancel_pending_merge"),
+        ):
+            with self.subTest(reserved_pr=reserved_pr, pending=pending):
+                snap = self.correction_snapshot("b2", pending)
+                comments = snap["tickets"][1]["comments"]
+                reservation = next(c for c in comments if c["kind"] == "correction_reservation")
+                reservation["pr"] = reserved_pr
+                # A third party cannot confirm the result of this reservation.
+                outcome = next(c for c in comments if c["kind"] == "correction_outcome")
+                outcome.update(author="someone-else", pr=reserved_pr)
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["attempts_used"], 1)
+                self.assertEqual(out["pr"], "#105")
+                self.assertIsNone(out["next_attempt"])
+
     def test_correction_conflict_pauses_on_ticket_without_one_identifiable_open_pr(self):
         for state in ("open", "closed"):
             with self.subTest(state=state):
