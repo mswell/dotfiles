@@ -21,6 +21,8 @@ O tech lead decide o merge com o parecer e os checks da revisão atual.
 
 Em `prepare-issue`, registre o ponto de entrada público por onde o consumidor observa o resultado.
 Para uma promessa de qualidade agregada em IA, combinem também conjunto de avaliação, métrica e limiar.
+Quando o trabalho vier de uma spec pai, mapeie cada critério com chave estável, consumidor, entrada, estado inicial, ação, resultado esperado, propriedades preservadas, interface de teste, tickets vinculados e onde demonstrar a jornada completa (validável com `.agents/skills/prepare-issue/scripts/check_journey_map.py`).
+Issues avulsas já completas continuam utilizáveis sem exigir uma spec.
 
 Em `deliver-issue`, a interface acordada na issue conduz o TDD: reproduzir o comportamento em um teste, vê-lo falhar pelo motivo esperado, fazer a menor mudança que o deixe verde e repetir por comportamento.
 A revisão do diff cobre a aderência à issue e às convenções do projeto.
