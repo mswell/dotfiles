@@ -1071,8 +1071,15 @@ def plan_next_action(snapshot):
             pr_id = pr.get("id")
             pr_head = pr.get("head")
             expected_head = mr.get("expected_head")
+            # Match the request's head, which can differ from the current PR after a push.
             matching_intents = sorted(
-                [mi for mi in rec["merge_intents"] if mi.get("pr") == pr_id],
+                [
+                    mi for mi in rec["merge_intents"]
+                    if mi.get("pr") == pr_id
+                    and mi.get("resolved", False) is False
+                    and is_nonempty_str(mi.get("head"))
+                    and (expected_head is None or mi["head"] == expected_head)
+                ],
                 key=lambda c: (
                     str(c.get("created_at") or ""),
                     natural_key(c.get("id") or ""),
@@ -1081,12 +1088,7 @@ def plan_next_action(snapshot):
             if expected_head is None and matching_intents:
                 expected_head = matching_intents[-1].get("head")
 
-            if mr.get("attributable") is False:
-                attributable = False
-            elif mr.get("attributable") is True or bool(matching_intents):
-                attributable = True
-            else:
-                attributable = False
+            attributable = mr.get("attributable", bool(matching_intents)) is True
 
             unblocked = ticket.get("state") == "open" and ticket_unblocked(ticket, completed_ids)
             pr_valid_for_base = (

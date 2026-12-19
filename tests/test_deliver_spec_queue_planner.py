@@ -833,6 +833,30 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
                         self.assertEqual(out["reason"], "uncancelable_pending_merge")
                         self.assertTrue(out["unlock_condition"])
 
+    def test_pending_request_requires_a_matching_unresolved_intent_to_infer_ownership(self):
+        for intent_head, resolved, current_head, expected in (
+            ("b0", True, "b1", "pause"),
+            ("b0", False, "b1", "pause"),
+            ("b1", True, "b1", "pause"),
+            ("b1", False, "b1", "cancel_pending_merge"),
+            ("b1", False, "b2", "cancel_pending_merge"),
+        ):
+            with self.subTest(intent=intent_head, resolved=resolved, current=current_head):
+                snap = self.load_fixture("pending-merge-reconciliation.json")
+                snap["harness"]["verifier_isolation_available"] = False
+                ticket = snap["tickets"][1]
+                pr = ticket["linked_prs"][0]
+                pr["head"] = pr["ci"]["head"] = current_head
+                del pr["merge_request"]["attributable"]
+                ticket["comments"][0].update(head=intent_head, resolved=resolved)
+                res = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["action"], expected)
+                if expected == "pause":
+                    self.assertEqual(out["reason"], "unattributable_pending_merge")
+                    self.assertTrue(out["unlock_condition"])
+
     def test_pending_merge_valid_waits_for_merge_and_rejects_wrong_base_or_unverified_link(self):
         snap = self.load_fixture("pending-merge-reconciliation.json")
         # Align head with merge_intent b1 and green CI on b1 -> wait_for_merge

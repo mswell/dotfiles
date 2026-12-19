@@ -53,6 +53,7 @@ Require `harness.verifier_isolation_available: true` before proceeding with thes
 If that capability is unconfirmed, pause even when an earlier verdict passed.
 Recheck the same conditions before recommending `wait_for_merge`.
 For an unsafe pending request, recommend `cancel_pending_merge` only if it belongs to this loop and `merge_request.cancelable` is explicitly true.
+When `merge_request.attributable` is absent, infer ownership only from an unresolved `merge_intent` for that PR with a recorded head matching the request's `expected_head` when supplied.
 Otherwise pause for manual reconciliation.
 
 For a candidate `FAIL`, record `attributable_to_open_pr` as a boolean.
