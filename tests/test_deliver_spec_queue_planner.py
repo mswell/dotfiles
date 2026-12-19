@@ -374,6 +374,33 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
                 self.assertEqual(decision["pause_target"], "pr")
                 self.assertEqual((decision["pr"], decision["head"]), ("#105", "b3"))
 
+    def test_dependency_pause_requires_explicit_link_verification_to_target_a_pr(self):
+        for link in (
+            {},
+            {"link_verified": None},
+            {"link_verified": "false"},
+            {"link_verified": "true"},
+            {"link_verified": 1},
+        ):
+            with self.subTest(link=link):
+                snap = self.load_fixture("two-corrections-exhausted.json")
+                ticket = snap["tickets"][1]
+                ticket["external_dependencies"] = ["#999"]
+                pr = ticket["linked_prs"][0]
+                del pr["link_verified"]
+                pr.update(link)
+
+                result = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                decision = json.loads(result.stdout)
+                self.assertEqual(decision["action"], "pause")
+                self.assertEqual(decision["reason"], "unresolved_dependency")
+                self.assertEqual(decision["ticket"], ticket["id"])
+                self.assertEqual(decision["attempts_used"], 2)
+                self.assertEqual(decision["pause_target"], "ticket")
+                self.assertIsNone(decision["pr"])
+                self.assertIsNone(decision["head"])
+
     def test_external_dependency_pause_preserves_the_next_attempt_after_resume(self):
         for link in ("unique", "ambiguous", "unverified"):
             with self.subTest(link=link):

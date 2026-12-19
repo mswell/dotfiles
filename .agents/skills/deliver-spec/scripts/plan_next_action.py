@@ -1084,7 +1084,7 @@ def plan_next_action(snapshot):
     def pause_ticket(tid, reason, *, evidence, unlock_condition):
         open_prs = open_prs_by_ticket[tid]
         target = open_prs[0] if len(open_prs) == 1 else {}
-        if not is_nonempty_str(target.get("id")) or target.get("link_verified") is False:
+        if not is_nonempty_str(target.get("id")) or target.get("link_verified") is not True:
             target = {}
         return build_decision(
             snapshot,
