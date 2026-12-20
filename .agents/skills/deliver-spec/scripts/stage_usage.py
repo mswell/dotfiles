@@ -1,5 +1,6 @@
 """Project local, per-event measurements without reading or publishing harness logs."""
 
+import json
 import re
 
 
@@ -31,7 +32,8 @@ def measurement(entry, samples):
     reason = "missing"
     matches = [item for item in candidates if item.get("revision") == revision]
     sample = matches[0] if matches else {}
-    if matches and any(item != sample for item in matches):
+    # Token counts and interval bounds require integers, even when 0 == False or 1 == 1.0.
+    if len(matches) > 1 and len({json.dumps(item, sort_keys=True) for item in matches}) > 1:
         sample = {}
         reason = "conflicting_samples"
     elif candidates and (not label(revision) or not matches):

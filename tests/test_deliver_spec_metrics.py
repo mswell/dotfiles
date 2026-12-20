@@ -45,6 +45,20 @@ class DeliverSpecMetricsTest(unittest.TestCase):
             self.assertEqual(report["execution_usage"]["executions"], count)
             self.assertEqual(report["execution_usage"]["total_tokens"], 5 if count else None)
 
+    def test_execution_alias_types_cannot_hide_invalid_usage(self):
+        entry = dict(id="r", stage="delivery_review", revision="aa", ticket="#1", attempt=1)
+        entries = [entry, dict(entry, id="s")]
+        sample = dict(revision="aa", input_tokens=0, output_tokens=1, intervals_ms=[["ci", 0, 1]])
+        for invalid in [dict(sample, input_tokens=False), dict(sample, output_tokens=1.0),
+                        dict(sample, intervals_ms=[["ci", False, 1]])]:
+            for order in [entries, entries[::-1]]:
+                with self.subTest(invalid=invalid, order=order):
+                    path = self.write_case(dict(spec="#1", entries=order, local_usage={"r": sample, "s": invalid}))
+                    usage = json.loads(self.run_summarizer(path).stdout)["execution_usage"]
+                    self.assertIsNone(usage["total_tokens"])
+                    self.assertEqual(usage["token_coverage"], "0/1")
+                    self.assertEqual(usage["interval_coverage"], "0/1")
+
     def test_execution_intervals_and_inclusive_usage_on_restart(self):
         entries = [dict(id=str(i), stage=stage, revision="a1", ticket="#1", attempt=1)
                    for i, stage in enumerate(["delivery_review", "verification", "correction_reservation"])]
