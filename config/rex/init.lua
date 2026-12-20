@@ -272,8 +272,8 @@ import json, re, sys
 from urllib.parse import urlsplit
 
 urls = {}
-for match in re.finditer(r"""(?i)(?:^|[\s<("'\[])(https?://[^\s<>"']+)""", sys.stdin.read()):
-    url = match[1].rstrip(".,")
+for match in re.finditer(r"""(?i)(?:^|[\s<("'\[=`])(https?://[^\s<>"'`]+)""", sys.stdin.read()):
+    url = match[1]
     for left, right in ("()", "[]"):
         if url.endswith(right) and url.count(right) > url.count(left):
             url = url[:-1]

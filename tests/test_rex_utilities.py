@@ -78,8 +78,8 @@ rex.ui.input = function() return rex.args.query, "cancelled" end
 
     def test_links(self):
         self.stub("open", "exit 0")
-        url = "https://example.test/a(b)?x=1&y=$HOME#section"
-        self.rx("send", *self.target, "--", "ftp://bad https:///bad http://first.test " + url + "\n" + "line\n" * 100)
+        url = "https://example.test/a(b)?x=1&y=$HOME#section,"
+        self.rx("send", *self.target, "--", "ftp://bad https:///bad http://first.test " + "URL=" + url + " `http://quoted.test`\n" + "line\n" * 100)
         for _ in range(80):
             if "line" in self.rx("capture", *self.target, "--trim"):
                 break
@@ -90,6 +90,11 @@ rex.ui.input = function() return rex.args.query, "cancelled" end
         self.assertFalse(args.exists())
         self.launch("u", choice=url)
         self.assertEqual(args.read_text().splitlines(), [url])
+        self.launch("u", choice="http://quoted.test")
+        self.assertEqual(args.read_text().splitlines(), ["http://quoted.test"])
+        self.stub("open", "exit 1")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.launch("u", choice=url)
         self.assertEqual(self.focus(), self.block)
 
     def test_empty(self):
