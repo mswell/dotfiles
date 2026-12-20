@@ -43,8 +43,40 @@ zsh_setup_go_path() {
 }
 
 reload_theme() {
+  rex_terminal_theme
   [ -f "$HOME/.config/zsh/current-theme.zsh" ] && source "$HOME/.config/zsh/current-theme.zsh"
   [ -f "$HOME/.config/fzf/current-theme.sh" ] && source "$HOME/.config/fzf/current-theme.sh"
   zstyle ':fzf-tab:*' fzf-flags $(echo "$FZF_DEFAULT_OPTS")
   zle && zle reset-prompt
+}
+
+# Resolve relative paths once, before the shell changes project directories.
+if [[ -n ${REX_BLOCK:-} ]]; then
+  _dotfiles_rex_profile="${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}"
+  _dotfiles_rex_profile="${_dotfiles_rex_profile:a}"
+fi
+
+rex_terminal_theme() {
+  local profile="${_dotfiles_rex_profile:-}"
+  [[ -n ${REX_BLOCK:-} && -z ${TMUX:-} && ${DOTFILES_REX:-1} == 1 ]] || return 0
+  [[ -f $profile && -f ${profile:h}/.${profile:t}.dotfiles/rex-v1.sha256 ]] || return 0
+  local theme_file="$HOME/.config/hypr/current-theme" theme=""
+  [[ -r $theme_file ]] && read -r theme < "$theme_file"
+  local -a palette
+  local fg bg index=0 color
+  if [[ $theme == wellpunk-light ]]; then
+    fg=3760bf bg=e1e2e7
+    palette=(e9e9ed f52a65 587539 8c6c3e 2e7de9 9854f1 007197 6172b0
+             a1a6c5 f52a65 587539 8c6c3e 2e7de9 9854f1 007197 3760bf)
+  else
+    fg=c0caf5 bg=1a1b26
+    palette=(15161e f7768e 9ece6a e0af68 7aa2f7 bb9af7 7dcfff a9b1d6
+             414868 f7768e 9ece6a e0af68 7aa2f7 bb9af7 7dcfff c0caf5)
+  fi
+  # OSC affects only this terminal. Never import a global Rex theme.
+  printf '\033]10;#%s\a\033]11;#%s\a\033]12;#%s\a' "$fg" "$bg" "$fg"
+  for color in "${palette[@]}"; do
+    printf '\033]4;%d;#%s\a' "$index" "$color"
+    index=$((index + 1))
+  done
 }

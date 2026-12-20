@@ -191,6 +191,14 @@ reload|zsh SIGUSR1
 reload|mako reload
 reload|pi hypr-theme-sync extension
 PLAN
+    local profile="${REX_CONFIG:-${XDG_CONFIG_HOME:-$home/.config}/rex/init.lua}"
+    [[ "$profile" == */* ]] || profile="./$profile"
+    if [[ "${DOTFILES_REX:-1}" == 1 && -f "$profile" &&
+          -f "${profile%/*}/.${profile##*/}.dotfiles/rex-v1.sha256" ]]; then
+        local mode=dark
+        [[ "$theme" == wellpunk-light ]] && mode=light
+        printf 'rex|tokyonight-%s|managed Zsh panes only\n' "$mode"
+    fi
 }
 
 _theme_ln_sf() {
@@ -257,7 +265,6 @@ theme_apply() {
         new_fzf_opts=$(env -i bash -c "export FZF_DEFAULT_OPTS='$current_fzf'; source '$home/.config/fzf/current-theme.sh' && echo \"\$FZF_DEFAULT_OPTS\"" 2>/dev/null || true)
         [[ -n "$new_fzf_opts" ]] && tmux set-environment -g FZF_DEFAULT_OPTS "$new_fzf_opts"
     fi
-    pkill -SIGUSR1 -x zsh 2>/dev/null || true
 
     _theme_ln_sf "$zsh_themes/$theme.zsh" "$home/.config/zsh/current-theme.zsh"
 
@@ -399,6 +406,9 @@ EOF
     fi
 
     _theme_apply_catalog_entry "$(_theme_catalog_persist_current_theme "$theme")"
+
+    # Shells read both current-theme.zsh and the persisted theme on SIGUSR1.
+    pkill -SIGUSR1 -x zsh 2>/dev/null || true
 
     command -v notify-send >/dev/null 2>&1 && notify-send "Theme" "Switched to: $theme" --icon=preferences-desktop-theme -t 2000 || true
 }
