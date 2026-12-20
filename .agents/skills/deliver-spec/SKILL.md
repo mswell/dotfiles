@@ -316,6 +316,28 @@ Before writing or publishing on a retry, check for an existing matching learning
 Resume attributable work, avoid duplicate changes, and preserve ambiguous or unrelated work for the user to reconcile.
 Report the PR URLs, copy sync results, and any remaining steps if application is partially blocked.
 
+## Attribute confirmed defects locally
+
+When a stage reports a finding, assign a stable public alias per distinct defect across the spec.
+Keep the observations in an optional local `local_findings` map alongside the metrics input, keyed by attributable entry ID or its duplicate ID.
+Use distinct event IDs for each stage and revision, including separate `spec_verification` entries with `phase` set to `candidate` or `final_base`.
+For example, an entry with ID `final` and head `a88e919` can carry this local observation.
+
+```json
+{"local_findings":{"final":[{"id":"AC4","sequence":1,"revision":"a88e919","kind":"confirmed_defect","journey_id":"resume","impact":"unsafe-merge","evidence":"comment-7875778347"}]}}
+```
+
+Use a nonnegative integer `sequence` per finding in observation order and retain it on replay.
+Use only short public aliases (letters followed by letters or digits, optionally hyphenated like `case-1`) for ID, journey, impact and the reference to reproducible evidence.
+Match the hexadecimal revision exactly.
+Never include transcripts, credentials or private identifiers.
+Use the latest disposition (`hypothesis`, `false_alarm`, `coverage_gap`, or `confirmed_defect`) and preserve earlier observations under the same ID.
+The metrics report's `finding_attribution` credits a confirmed defect to the earliest observation, including an earlier hypothesis of that defect.
+Replayed observations count once and conflicting sequences or missing required evidence for an identified finding with a bound event go to `insufficient_evidence`.
+Unbound events and invalid identifiers cannot be attributed.
+Inspect `linked_completed_regressions` separately using the corresponding post-acceptance records with journey, revision and evidence.
+These counts describe recorded findings only and never establish correctness or change a gate.
+
 ## Summarize rework metrics and post-acceptance regressions
 
 Produce a reproducible, read-only summary from the reconstructed dossier and explicitly provided post-acceptance feedback, keeping delivery outcome strictly separate from observed post-acceptance effect.

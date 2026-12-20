@@ -10,7 +10,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from check_dossier import equivalence_key
-from stage_usage import execution_usage, stage_usage, usage_lines
+from stage_usage import event_ids, public_alias, execution_usage, stage_usage, usage_lines
 
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
@@ -400,6 +400,64 @@ def cohort_cost(raw, window):
     }
 
 
+def finding_attribution(entries, samples, regressions):
+    """Order explicit observations independently of checkpoint replay order."""
+    categories = {"confirmed_defect": "confirmed_defects", "hypothesis": "hypotheses",
+                  "false_alarm": "false_alarms", "coverage_gap": "coverage_gaps"}
+    result = {name: [] for name in categories.values()}
+    bindings = {}
+    for entry in entries:
+        for key in event_ids(entry):
+            phase = entry.get("phase")
+            binding = (entry.get("stage"), entry.get("revision") or entry.get("head"),
+                       phase if phase in ("candidate", "final_base") else None)
+            if bindings.setdefault(key, binding) != binding:
+                bindings[key] = (None, None, None)
+
+    grouped = {}
+    incomplete = set()
+    samples = samples if isinstance(samples, dict) else {}
+    for key, items in samples.items():
+        if key not in bindings or not isinstance(items, list):
+            continue
+        stage, revision, phase = bindings[key]
+        for item in items:
+            if not isinstance(item, dict) or not public_alias(item.get("id")):
+                continue
+            identity = item["id"]
+            sequence = item.get("sequence")
+            if not (type(sequence) is int and sequence >= 0
+                    and isinstance(stage, str) and re.fullmatch("[a-z_]{1,64}", stage)
+                    and isinstance(revision, str) and re.fullmatch("[a-fA-F0-9]{1,64}", revision)
+                    and revision == item.get("revision") and isinstance(item.get("kind"), str)
+                    and item["kind"] in categories
+                    and all(public_alias(item.get(k)) for k in ("journey_id", "impact", "evidence"))):
+                incomplete.add(identity)
+                continue
+            observation = dict(sequence=sequence, stage=stage, phase=phase, revision=revision, kind=item["kind"],
+                               journey_id=item["journey_id"], impact=item["impact"], evidence=item["evidence"])
+            history = grouped.setdefault(identity, {})
+            if history.setdefault(sequence, observation) != observation:
+                incomplete.add(identity)
+
+    counts = {}
+    for identity, history in sorted(grouped.items()):
+        if identity in incomplete:
+            continue
+        observations = [history[n] for n in sorted(history)]
+        category = categories[observations[-1]["kind"]]
+        first = observations[0]["stage"]
+        if category == "confirmed_defects":
+            counts[first] = counts.get(first, 0) + 1
+        result[category].append(dict(id=identity, first_stage=first, observations=observations))
+    result["first_detections"] = counts
+    result["insufficient_evidence"] = sorted(incomplete)
+    result["linked_completed_regressions"] = sorted(
+        reg["id"] for reg in regressions
+        if reg["window_complete"] and reg["linkage_status"] == "linked_journey_and_revision")
+    return result
+
+
 def summarize_metrics(data):
     if not isinstance(data, dict):
         raise ValueError("Input must be a JSON object")
@@ -447,6 +505,7 @@ def summarize_metrics(data):
     ignored_unattributed = 0
     seen_entry_ids = set()
     seen_entry_semantics = set()
+    finding_entries = []
     usage_events = {}
     unique_entries = []
     dossier_duplicates_removed = 0
@@ -459,6 +518,7 @@ def summarize_metrics(data):
             continue
 
         clean_entry = sanitize_value(raw_entry, hygiene)
+        finding_entries.append(clean_entry)
         entry_id = as_clean_str(clean_entry.get("id"))
         semantic_key = (
             spec,
@@ -927,6 +987,7 @@ def summarize_metrics(data):
         },
         "delivery_outcome": delivery_outcome,
         "cost_per_accepted_spec": cohort_cost(data.get("local_cohort"), window),
+        "finding_attribution": finding_attribution(finding_entries, data.get("local_findings"), all_regressions),
         "execution_usage": execution_usage(usage_events.values(), data.get("local_usage"), executed_pairs.values()),
         "stage_usage": stage_usage(usage_events.values(), data.get("local_usage"), data.get("ticket")),
         "post_acceptance_effect": post_acceptance_effect,
@@ -968,6 +1029,16 @@ def format_human_summary(report):
                  f"observed {cost['observed_by_unit']}, coverage {cost['coverage']['ratio']}, "
                  f"outcomes {cost['outcome_coverage']['ratio']}, "
                  f"window {window['label']} {window['start']} to {window['end']})")
+    findings = report["finding_attribution"]
+    lines.append(f"Recorded findings by first detection: {findings['first_detections']}, "
+                 f"hypotheses {len(findings['hypotheses'])}, false alarms {len(findings['false_alarms'])}, "
+                 f"coverage gaps {len(findings['coverage_gaps'])}, insufficient evidence {findings['insufficient_evidence']}, "
+                 f"linked completed regressions {len(findings['linked_completed_regressions'])}")
+    for defect in findings["confirmed_defects"]:
+        lines.append(f"{defect['id']} first detected by {defect['first_stage']}")
+        for event in defect["observations"]:
+            lines.append(f"  {event['stage']} {event['phase'] or ''} @ {event['revision']} "
+                         f"{event['kind']} {event['journey_id']} {event['impact']} ({event['evidence']})")
     runs = report["execution_usage"]
     lines.append(f"Executions {runs['executions']}, reservations {runs['reservations']}, "
                  f"tokens {runs['total_tokens']} (coverage {runs['token_coverage']}), "

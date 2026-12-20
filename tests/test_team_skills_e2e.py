@@ -317,6 +317,27 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_installed_integrated_failure_after_eleven_passing_tickets(self):
+        # Reduced replay of #88, comment 7875778347, AC4 (synthetic ticket heads).
+        entries = [dict(id=f"pr-{n}", stage="verification", ticket=f"#{n}", verdict="PASS+NOTES",
+                        head=f"b{n}") for n in range(89, 100)]
+        entries.append(dict(id="final", stage="spec_verification", phase="final_base",
+                            head="a88e919", verdict="FAIL"))
+        finding = dict(id="AC4", kind="confirmed_defect", sequence=1, journey_id="resume",
+                       revision="a88e919", evidence="comment-7875778347", impact="unsafe-merge")
+        results = []
+        for events in (entries, entries + entries[::-1]):
+            path = self.write_json("integrated.json", dict(spec="#88", entries=events,
+                                                          local_findings={"final": [finding]}))
+            proc = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(path), "--json")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads(proc.stdout)
+            self.assertFalse(report["published_destinations"])
+            results.append(report["finding_attribution"])
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0]["first_detections"], {"spec_verification": 1})
+        self.assertEqual(results[0]["confirmed_defects"][0]["observations"][0]["phase"], "final_base")
+
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
         case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))
