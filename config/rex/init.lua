@@ -208,3 +208,100 @@ rex.action{name = "codex", title = "Abrir Codex", run = function(ctx) agent(ctx,
 rex.bind(prefix .. "shift+a", "pi")
 rex.bind(prefix .. "shift+p", "pi_named")
 rex.bind(prefix .. "shift+c", "codex")
+
+local function floating(ctx, command)
+  if ctx.server or not ctx.session_id or not ctx.block_id then
+    error("Selecione um painel local do Rex", 0)
+  end
+  local source = assert(rex.call("session.describe_block", {session_id = ctx.session_id, block_id = ctx.block_id}))
+  local layout = rex.layout.block{
+    flavor = "com.superlogical.terminal.shell", options = {command = command},
+  }
+  assert(rex.call("session.new_layer", {
+    session_id = ctx.session_id, window_id = assert(source.block.window_id), layout = layout,
+    bounds = {0.1, 0.1, 0.8, 0.8}, focus = true,
+  }))
+end
+
+rex.action{name = "scratch", title = "Terminal flutuante", run = function(ctx) floating(ctx) end}
+rex.bind(prefix .. "space", "scratch")
+
+local function prompt(value, reason, detail)
+  if not value and reason ~= "cancelled" then error(detail or reason, 0) end
+  return value
+end
+
+local lookup = [=[
+import subprocess, sys
+from urllib.parse import quote
+
+curl, topic, query = sys.argv[1:]
+url = "https://cht.sh/" + topic + quote(query, safe="")
+try:
+    reply = subprocess.check_output([curl, "-q", "-fsS", "-G", "-d", "T", "--max-time", "15", url])
+    text = reply.decode(errors="replace")
+    print("".join(c for c in text if c.isprintable() or c in "\n\t"))
+except (OSError, subprocess.CalledProcessError):
+    print("Falha ao consultar cht.sh")
+input("Enter para fechar")
+]=]
+
+local function cheat(ctx)
+  local topics = {}
+  local function add(group, names, sep)
+    for word in names:gmatch("%S+") do
+      table.insert(topics, {title = word, subtitle = group, id = word .. sep})
+    end
+  end
+  add("Linguagem", [[golang solidity vlang v nodejs javascript tmux typescript zsh cpp c lua
+    rust python bash php haskell ArnoldC css html gdb]], "/")
+  add("Comando", [[find man tldr sed awk tr cp ls grep xargs rg ps mv kill lsof less head tail
+    tar rm rename jq cat ssh cargo git git-worktree git-status git-commit git-rebase docker
+    docker-compose stow chmod chown make]], "~")
+  local topic = prompt(rex.ui.pick{title = "cht.sh", items = topics})
+  if not topic then return end
+  local query = prompt(rex.ui.input{title = "Consulta ao cht.sh"})
+  if query then floating(ctx, {"/usr/bin/python3", "-c", lookup, "/usr/bin/curl", topic, query}) end
+end
+
+rex.action{name = "cheat", title = "Consultar cht.sh", run = cheat}
+rex.bind(prefix .. "i", "cheat")
+
+local extract_urls = [=[
+import json, re, sys
+from urllib.parse import urlsplit
+
+urls = {}
+for match in re.finditer(r"""(?i)(?:^|[\s<("'\[])(https?://[^\s<>"']+)""", sys.stdin.read()):
+    url = match[1].rstrip(".,")
+    for left, right in ("()", "[]"):
+        if url.endswith(right) and url.count(right) > url.count(left):
+            url = url[:-1]
+    try:
+        parts = urlsplit(url)
+        if parts.hostname and parts.port != 0 and "\\" not in url and url.isprintable():
+            urls[url] = None
+    except ValueError:
+        pass
+print(json.dumps(list(urls)))
+]=]
+
+local function links(ctx)
+  if ctx.server or not ctx.block_id then error("Selecione um painel local do Rex", 0) end
+  local history = assert(rex.block.call("com.superlogical.terminal", "format", {trim = true, unwrap = true}))
+  local result = assert(rex.exec({"/usr/bin/python3", "-c", extract_urls}, {stdin = history.content}))
+  if not result.ok then error(result.stderr, 0) end
+  local urls = assert(rex.json.decode(result.stdout))
+  if #urls == 0 then error("Nenhuma URL HTTP ou HTTPS no painel", 0) end
+  local items = {}
+  for i = #urls, math.max(1, #urls - 1999), -1 do
+    table.insert(items, {id = tostring(i), title = urls[i]})
+  end
+  local id = prompt(rex.ui.pick{title = "Abrir URL", items = items})
+  if not id then return end
+  local opened = assert(rex.exec({"/usr/bin/open", assert(urls[tonumber(id)])}))
+  if not opened.ok then error("Falha ao abrir URL: " .. opened.stderr, 0) end
+end
+
+rex.action{name = "links", title = "Abrir URL do painel", run = links}
+rex.bind(prefix .. "u", "links")

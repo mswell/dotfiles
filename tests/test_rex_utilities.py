@@ -1,0 +1,102 @@
+import json
+import subprocess
+import time
+import unittest
+
+from test_rex_keys import RexCase
+
+
+class Utilities(RexCase):
+    def setUp(self):
+        super().setUp()
+        s = json.loads(self.rx("new", "source", "--json", "--shell=none", "--", "/bin/cat"))
+        self.session = s["session_id"]
+        self.block = s["initial_windows"][0]["block_ids"][0]
+        self.target = ["-s", self.session, "-b", self.block]
+
+    def focus(self):
+        windows = json.loads(self.rx("session", "inspect", self.session, "--json"))["windows"]
+        self.assertEqual(len(windows), 1)
+        return windows[0]["focused_block_id"]
+
+    def launch(self, key, **args):
+        action, _ = self.bindings[None, "ctrl+a>" + key]
+        script = """
+rex.ui.pick = function(opts)
+  for _, item in ipairs(opts.items) do
+    if item.title == rex.args.choice then return item.id end
+  end
+  return nil, "cancelled"
+end
+rex.ui.input = function() return rex.args.query, "cancelled" end
+"""
+        return self.rx("do", *self.target, "-", "--action", action, "--args", json.dumps(args),
+                       script=script + self.profile.read_text()
+                       .replace("/usr/bin/curl", str(self.home / "bin/curl"))
+                       .replace("/usr/bin/open", str(self.home / "bin/open")))
+
+    def dismiss(self, key):
+        block = self.focus()
+        self.assertNotEqual(block, self.block)
+        self.rx("send-key", "-s", self.session, "-b", block, key)
+        for _ in range(100):
+            if self.focus() == self.block:
+                return
+            time.sleep(.03)
+        self.fail("Focus did not return")
+
+    def test_float(self):
+        self.launch("space")
+        self.dismiss("ctrl+d")
+
+    def stub(self, name, response):
+        path = self.home / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/args"\n' + response)
+        path.chmod(0o700)
+
+    def test_cht(self):
+        for choice, route, response, expected in [
+            ("python", "python/", "echo synthetic", "synthetic"),
+            ("git", "git~", "exit 22", "Falha"),
+        ]:
+            self.stub("curl", response)
+            self.launch("i", choice=choice, query="a &/$(touch surprise)")
+            block = self.focus()
+            for _ in range(80):
+                screen = self.rx("capture", "-s", self.session, "-b", block, "--trim", "--unwrap")
+                if expected in screen:
+                    break
+                time.sleep(.03)
+            self.assertIn(expected, screen)
+            self.assertIn("https://cht.sh/" + route + "a%20%26%2F%24%28touch%20surprise%29",
+                          (self.home / "args").read_text().splitlines())
+            self.dismiss("enter")
+        self.launch("i", choice="git")
+        self.assertEqual(self.focus(), self.block)
+        self.assertFalse(list(self.home.rglob("surprise")))
+
+    def test_links(self):
+        self.stub("open", "exit 0")
+        url = "https://example.test/a(b)?x=1&y=$HOME#section"
+        self.rx("send", *self.target, "--", "ftp://bad https:///bad http://first.test " + url + "\n" + "line\n" * 100)
+        for _ in range(80):
+            if "line" in self.rx("capture", *self.target, "--trim"):
+                break
+            time.sleep(.03)
+        args = self.home / "args"
+        self.launch("u")
+        self.launch("u", choice="ftp://bad")
+        self.assertFalse(args.exists())
+        self.launch("u", choice=url)
+        self.assertEqual(args.read_text().splitlines(), [url])
+        self.assertEqual(self.focus(), self.block)
+
+    def test_empty(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.launch("u")
+        self.assertEqual(self.focus(), self.block)
+
+
+if __name__ == "__main__":
+    unittest.main()

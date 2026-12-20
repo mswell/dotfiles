@@ -42,6 +42,13 @@ O seletor usa Python 3, FZF, sessões abertas e diretórios até dois níveis ab
 Também inclui o histórico do Zoxide e worktrees dos repositórios encontrados quando as ferramentas estão disponíveis.
 Mantenha o nome gerado com o identificador do caminho para retomar a sessão após mudar de pasta.
 
+Pressione `Ctrl+a Espaço` para abrir um terminal flutuante e use `exit` para voltar ao painel.
+Com `Ctrl+a i`, escolha uma linguagem ou comando e digite a consulta que será enviada ao cht.sh.
+Pressione Enter após a resposta para fechar a consulta.
+Use `Ctrl+a u` para escolher entre até 2.000 links HTTP ou HTTPS do histórico do painel e abrir o escolhido no navegador padrão.
+Esc cancela os seletores.
+Esses atalhos de consulta e links usam `/usr/bin/python3` no Mac.
+
 #### Navegação opcional no Neovim
 
 O instalador do Rex copia apenas o perfil do terminal.
