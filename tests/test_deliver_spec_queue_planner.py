@@ -1291,6 +1291,20 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
                 elif expected == "pause":
                     self.assertEqual(out["reason"], "uncancelable_pending_merge")
 
+    def test_insufficient_budget_blocks_new_and_pending_merges(self):
+        snap = self.load_fixture("pending-merge-reconciliation.json")
+        pr = snap["tickets"][1]["linked_prs"][0]
+        pr.update(head="b1", ci={"head": "b1", "status": "green"})
+        snap["harness"]["budget_sufficient"] = False
+        for pending, bound, expected in [(True, True, "cancel_pending_merge"), (False, True, "pause"),
+                                         (False, False, "pause")]:
+            with self.subTest(pending=pending, bound=bound):
+                snap["harness"]["deferred_merge_bound_to_head"] = bound
+                pr["merge_request"]["pending"] = pending
+                out = json.loads(self.run_planner(self.write_snapshot(snap)).stdout)
+                self.assertEqual(out["action"], expected)
+                self.assertEqual(out["reason"], "insufficient_budget")
+
     def test_pending_merge_valid_waits_for_merge_and_rejects_wrong_base_or_unverified_link(self):
         snap = self.load_fixture("pending-merge-reconciliation.json")
         # Align head with merge_intent b1 and green CI on b1 -> wait_for_merge

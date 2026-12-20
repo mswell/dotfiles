@@ -62,6 +62,44 @@ Missing or malformed cost stays unknown and implies no savings.
 Refresh the snapshot on each discovery and discard any previous optional shortcuts.
 Keep this comparison local and never apply it to queue decisions, merges, mandatory controls, agent calls, model, budget or permissions.
 
+### Execute a reviewed profile
+
+Default to Standard on every invocation and resume.
+If a budget applies, set `harness.budget_sufficient` from the current authorization and remaining resources.
+Set false when insufficient or uncertain, stop before unfunded work and reconcile pending requests.
+The planner blocks new merges and routes attributable cancelable pending merges to cancellation in that case.
+Omission retains legacy behavior for unbudgeted runs.
+
+For a local suite in the [compact report format](#optional-compact-tool-results), use the [profile runner](scripts/run_profile.py) when evaluating or resuming adaptation.
+Pass only authorized inputs that can also be displayed in full locally.
+Keep its append-only history beside the private dossier and compare successive records by spec, ticket, revision and attempt.
+Never publish these files or use history as approval.
+
+```sh
+python3 "$skill/scripts/run_profile.py" snapshot.json suite.json history.jsonl --light --evidence paired.json --approved-compact-sha256 "$reviewed_digest"
+# Disable adaptation, including on resume
+python3 "$skill/scripts/run_profile.py" snapshot.json suite.json history.jsonl
+```
+
+Use `--light` only on explicit operator request.
+Its only optimization is compact suite output.
+For the selected ticket record current risk as above and a trusted `profile_scope` with exactly `environment`, `inputs`, `references`, `journey` and `population` independently identified for this task.
+Use identifiers for the evaluated workload and reference sets, including the runner version in environment.
+Freeze the same fields in the comparison plan before measurement, with risk `reversible_docs`, revision equal to the PR head and configuration `compact`.
+Supply the original plan and observations as `{"plan":...,"runs":[...]}`.
+Only an independent reviewer may provide the approved SHA-256 of those exact file bytes after checking predeclaration, sample sufficiency, dispersion, paired gain, quality and real execution of both paths in that class.
+Require `source=measured` and `population=live` for actual workload measurements with the labeled controls.
+Use `population=fixture` for fixture-only measurements even when timed.
+The digest binds the review to the bytes, it cannot authenticate a reviewer or establish provenance.
+Without that trusted review omit the approval.
+
+Refresh risk, scope, head and evidence after discoveries and on resume.
+Carry unresolved risks forward and complete all required additional checks even after disabling adaptation.
+Apply `profile.additional_checks` to deepen investigation for elevated or uncertain risk.
+Read `output` using the recovery rules below and follow the unchanged planner `decision` with live rechecks.
+On runner error discard shortcuts, recover the original report and pause if required evidence is unavailable.
+Preserve isolation, mandatory review, CI, full applicable acceptance, pause conditions, attempt limits and all permissions in every profile.
+
 ### Evidence required on resume
 
 For each `verification` or `spec_verification` record, only the JSON boolean `verifier_isolated: true` establishes isolation.

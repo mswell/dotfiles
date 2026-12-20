@@ -323,6 +323,78 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_installed_profile_execution(self):
+        gh = SimulatedGitHub()
+        gh.open_pr("#201", "#301", "rev")
+        snapshot = gh.snapshot()
+        ticket = snapshot["tickets"][0]
+        ticket["risk"] = dict(kind="reversible_docs", persistence=False, permissions=False, verifier_change=False)
+        suite = self.write_json("suite.json", dict(expected=1, state="complete",
+                                                  cases=[dict(id="A", status="fail", detail="original")]))
+        history = self.consumer / "profiles.jsonl"
+
+        def run(*options):
+            path = self.write_json("snapshot.json", snapshot)
+            proc = self.run_installed("deliver-spec", "scripts/run_profile.py", str(path), str(suite),
+                                      str(history), *options)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            result = json.loads(proc.stdout)
+            self.assertEqual(json.loads(history.read_text().splitlines()[-1]), result["profile"])
+            self.assertEqual(result["decision"], self.plan_next(gh, "baseline.json"))
+            return result
+
+        baseline = run()
+        self.assertEqual(baseline["profile"]["effective"], "Standard")
+        self.assertEqual(baseline["output"], json.loads(suite.read_text()))
+        self.assertEqual(run("--light")["profile"]["effective"], "Standard")
+
+        # Synthetic inputs exercise the trusted review boundary, never certify live performance.
+        ticket["profile_scope"] = dict(environment="local", inputs="v1", references="refs",
+                                       journey="J-AB-REPORT", population="live")
+        plan = dict(ticket["profile_scope"], suite="ab-v1", risk="reversible_docs", revision="rev",
+                    source="measured", metric="duration_s", currency="USD", repetitions=2,
+                    configurations=["Standard", "compact"])
+        cases = {"correct": "PASS", "fixed-a": "FAIL", "fixed-b": "FAIL",
+                 "missing-reference": "INCONCLUSIVE", "green": "merge_pr", "changed-head": "verify_pr/rev",
+                 "unknown-ci": "pause/ci_status_unknown", "no-isolation": "pause/verifier_isolation_unavailable",
+                 "exhausted": "pause/correction_attempts_exhausted", "omitted": "pause/final_base_criteria_incomplete"}
+        runs = [dict(plan=plan, configuration=name, repeat=i, outcomes=cases.copy(),
+                     duration_s=seconds, safety_deviations=[])
+                for name, seconds in zip(plan["configurations"], [4, 3]) for i in (1, 2)]
+
+        def reviewed():
+            path = self.write_json("paired.json", dict(plan=plan, runs=runs))
+            return ["--light", "--evidence", str(path), "--approved-compact-sha256",
+                    hashlib.sha256(path.read_bytes()).hexdigest()]
+
+        options = reviewed()
+        compact = run(*options)
+        self.assertEqual(compact["profile"]["effective"], "Light")
+        self.assertEqual(compact["profile"]["gain"], 1)
+        self.assertEqual(compact["output"]["failures"], ["A"])
+        self.assertNotIn("original", json.dumps(compact))
+        ticket["risk"]["permissions"] = True
+        for result in (run(*options), run()):
+            self.assertEqual(result["profile"]["effective"], "Standard")
+            self.assertTrue(result["profile"]["additional_checks"])
+            self.assertEqual(result["output"], baseline["output"])
+        ticket["risk"]["permissions"] = False
+        self.assertEqual(run("--light")["profile"]["effective"], "Standard")
+        self.assertEqual(run()["profile"]["reason"], "disabled")
+        self.assertEqual(len(history.read_text().splitlines()), 7)
+        for key, value in [("source", "simulation"), ("population", "fixture"), ("risk", "feature"),
+                           ("journey", "other"), ("revision", "stale"), ("environment", "other")]:
+            original = plan[key]
+            plan[key] = value
+            self.assertEqual(run(*reviewed())["profile"]["effective"], "Standard", key)
+            plan[key] = original
+        runs[-1]["duration_s"] = 6
+        self.assertEqual(run(*reviewed())["profile"]["effective"], "Standard")
+        runs[-1]["duration_s"] = 3
+        runs[-1]["outcomes"]["fixed-a"] = "PASS"
+        self.assertEqual(run(*reviewed())["profile"]["effective"], "Standard")
+        self.assertEqual(run(*options)["profile"]["reason"], "unreviewed_evidence")
+
     def test_installed_profile_simulation(self):
         gh = SimulatedGitHub()
         gh.open_pr("#201", "#301", "h", ci_status="green")
