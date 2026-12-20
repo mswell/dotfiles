@@ -53,3 +53,9 @@ export PATH="$original_path"
 bash install.sh --rex rollback
 [[ -z $(render) ]] || exit 1
 [[ $(THEME_DRY_RUN=1 switch_theme wellpunk-light) != *'rex|'* ]] || exit 1
+
+# A bare filename resolves in the current directory, like the installer.
+cd "$HOME"
+export REX_CONFIG=init.lua
+bash "$DOTFILES/install.sh" --rex install
+[[ $(THEME_DRY_RUN=1 bash "$DOTFILES/config/hypr/scripts/theme-switch.sh" wellpunk-light) == *'rex|tokyonight-light'* ]] || exit 1

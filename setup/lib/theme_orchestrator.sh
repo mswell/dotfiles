@@ -192,6 +192,7 @@ reload|mako reload
 reload|pi hypr-theme-sync extension
 PLAN
     local profile="${REX_CONFIG:-${XDG_CONFIG_HOME:-$home/.config}/rex/init.lua}"
+    [[ "$profile" == */* ]] || profile="./$profile"
     if [[ "${DOTFILES_REX:-1}" == 1 && -f "$profile" &&
           -f "${profile%/*}/.${profile##*/}.dotfiles/rex-v1.sha256" ]]; then
         local mode=dark
