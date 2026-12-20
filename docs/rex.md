@@ -86,9 +86,10 @@ A prova gráfica da #123 abriu a sessão diretamente na worktree com `rex new`.
 
 ## Persistência e retorno
 
-| Cenário | Layout | Diretório do agente | Processo |
+| Cenário | Layout | Diretórios | Processo |
 | --- | --- | --- | --- |
 | Novas conexões da CLI ao servidor vivo | Mesmos IDs das duas abas | Mesma worktree | Mesmo PID de cat |
+| Reiniciar só o servidor descartável com `--restore=true` | Mesmos IDs e divisão horizontal 50/50 | Ambas as pastas preservadas | Dois novos Zsh substituíram os dois cat |
 | Desconectar e reconectar o cliente gráfico | Pendente | Pendente | Pendente |
 | Reiniciar o aplicativo | Pendente | Pendente | Pendente |
 | Reiniciar o macOS | Pendente | Pendente | Pendente |
@@ -96,7 +97,9 @@ A prova gráfica da #123 abriu a sessão diretamente na worktree com `rex new`.
 Para comparar em uma janela de manutenção, registre `rex session inspect ID --json` e `rex block call -b BLOCO process` antes e depois de cada cenário com um processo de teste identificado.
 Confira também se o servidor continuou vivo e se o processo responde mantendo o estado anterior.
 Voltar a uma aba não comprova reconexão.
-Nenhum reinício foi automatizado.
+O teste de servidor usou `rex server run` com HOME, `--listen` e `--state-dir` privados, dois painéis com `/bin/cat` em pastas diferentes e SIGTERM apenas no servidor de teste.
+Ao iniciar outro servidor com o mesmo estado, os PIDs mudaram.
+O aplicativo e o Mac permaneceram ligados.
 
 Para voltar, salve o trabalho e execute `bash install.sh --rex rollback` com o mesmo destino.
 Confira o original restaurado ou a remoção do arquivo e guarde eventuais edições salvas em `rex-edits-*`.

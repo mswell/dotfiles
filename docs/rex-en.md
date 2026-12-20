@@ -86,9 +86,10 @@ The graphical check for #123 started directly in the worktree via `rex new`.
 
 ## Persistence and rollback
 
-| Scenario | Layout | Agent directory | Process |
+| Scenario | Layout | Directories | Process |
 | --- | --- | --- | --- |
 | New CLI connections to the live server | Same two tab IDs | Same worktree | Same cat PID |
+| Restart only the disposable server with `--restore=true` | Same IDs and 50/50 horizontal split | Both directories preserved | Two new Zsh shells replaced both cat processes |
 | Disconnect and reconnect the graphical client | Pending | Pending | Pending |
 | Restart the application | Pending | Pending | Pending |
 | Reboot macOS | Pending | Pending | Pending |
@@ -96,7 +97,9 @@ The graphical check for #123 started directly in the worktree via `rex new`.
 To compare during a maintenance window, record `rex session inspect ID --json` and `rex block call -b BLOCK process` before and after each scenario with an identifiable test process.
 Check whether the server stayed alive and whether the process responds with its previous state.
 Returning to a tab does not establish reconnection.
-No restarts were automated.
+The server test used `rex server run` with private HOME, `--listen` and `--state-dir`, two panes running `/bin/cat` in different directories and SIGTERM only on the test server.
+Starting another server with the same state produced new PIDs.
+The app and Mac stayed running.
 
 To return, save your work and run `bash install.sh --rex rollback` with the same destination.
 Check the restored original or file removal and keep any later edits saved as `rex-edits-*`.

@@ -14,6 +14,8 @@ import unittest
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("rex"), "requires Rex for Mac")
 class RexCase(unittest.TestCase):
     isolated_path = False
+    include_fzf = False
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)
@@ -25,6 +27,9 @@ class RexCase(unittest.TestCase):
         subprocess.run(["bash", "install.sh", "--rex", "install"], env=env, check=True)
         if self.isolated_path:
             env["PATH"] = "/usr/bin:/bin"
+        if self.include_fzf:
+            (home / "fzf").symlink_to(shutil.which("fzf"))
+            env["PATH"] = f"{home.resolve()}:{env['PATH']}"
         server = subprocess.Popen([
             shutil.which("rex"), "server", "run", "--listen", socket, "--restore=false",
             "--state-dir", str(home / "state"), "--config", str(profile), "--log-level", "error",
@@ -163,6 +168,7 @@ return result
 @unittest.skipUnless(all(shutil.which(tool) for tool in ("git", "fzf", "tmux")), "requires git, fzf and tmux")
 class Migration(ProjectPicker, RexCase):
     isolated_path = True
+    include_fzf = True
 
     def test_migration(self):
         def run(*args, **env):
@@ -176,8 +182,6 @@ class Migration(ProjectPicker, RexCase):
         run(*git, "-c", "user.email=test@example.invalid", "-c", "user.name=test",
             "commit", "--allow-empty", "-qm", "fixture")
         run(*git, "worktree", "add", "--quiet", "--detach", tree)
-        (self.home / "fzf").symlink_to(shutil.which("fzf"))
-        self.env["PATH"] = f"{self.home}:/usr/bin:/bin"
         session = self.choose("tree", tree)["selected"]
 
         def windows():
