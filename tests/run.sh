@@ -12,10 +12,10 @@ else
 fi
 bash tests/test_rex_install.sh
 python3 tests/test_rex_keys.py
-if command -v nvim >/dev/null; then
+if command -v nvim >/dev/null && nvim --version | grep -E '^NVIM v(0\.([1-9][0-9]+)|[1-9][0-9]*\.)' >/dev/null; then
     nvim --clean -i NONE -n -l tests/test_rex_nvim.lua
 else
-    echo "Skipping Rex navigation test (requires Neovim)"
+    echo "Skipping Rex navigation test (requires Neovim 0.10+)"
 fi
 bash tests/test_recon_pipeline.sh
 python3 -m unittest tests/test_mongodb_core.py

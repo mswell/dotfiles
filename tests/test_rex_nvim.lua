@@ -48,6 +48,11 @@ focused = "other"
 press("h")
 assert(#calls == 1 and calls[1][5] == "session")
 assert(vim.api.nvim_get_current_win() == top)
+local warning
+vim.notify = function(message) warning = message end
+vim.system = function() error("CLI unavailable") end
+press("h")
+assert(warning == "Rex unavailable" and vim.api.nvim_get_current_win() == top)
 vim.api.nvim_feedkeys(vim.keycode("ihjkl<Esc>"), "xt", false)
 assert(vim.api.nvim_get_current_line() == "hjkl")
 for _, env in ipairs({ { block, "test" }, { "", "" }, { "bad", "" } }) do
