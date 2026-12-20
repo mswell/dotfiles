@@ -49,7 +49,7 @@ class DeliverSpecMetricsTest(unittest.TestCase):
         reservation = dict(id="r", stage="correction_reservation", ticket="#1", attempt=1, revision="a")
         sample = dict(revision="a", input_tokens=4, output_tokens=1)
         for key in ("r", "s"):
-            completed = dict(reservation, id=key, executed=True, resulting_head="b")
+            completed = dict(reservation, id=key, executed=True, resulting_head="b", evidence="commit b")
             for entries in ([reservation, completed], [completed, reservation]):
                 with self.subTest(entries=entries):
                     path = self.write_case(dict(spec="#1", entries=entries, local_usage={key: sample}))
