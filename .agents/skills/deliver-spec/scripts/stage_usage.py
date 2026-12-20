@@ -101,12 +101,13 @@ def union_ms(intervals):
     return total
 
 
-def execution_usage(entries, samples):
+def execution_usage(entries, samples, corrections):
     samples = samples if isinstance(samples, dict) else {}
     reservations = sum(entry.get("stage") == "correction_reservation" for entry in entries)
     runs = [entry for entry in entries
-            if entry.get("stage") not in ("correction_reservation", "pause", "merge_intent")
+            if entry.get("stage") not in ("correction_reservation", "correction_outcome", "pause", "merge_intent")
             and entry.get("executed") is not False]
+    runs.extend(corrections)
     ids = {}
     invalid = set()
     for index, entry in enumerate(runs):

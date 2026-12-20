@@ -1,6 +1,7 @@
 """Summarize deliver-spec rework metrics and post-acceptance regressions in read-only mode."""
 
 import argparse
+from decimal import Decimal
 import json
 import math
 from pathlib import Path
@@ -354,12 +355,16 @@ def cohort_cost(raw, window):
         cost = item.get("cost")
         if isinstance(cost, dict):
             value, unit = cost.get("value"), as_clean_str(cost.get("unit"))
-            if re.fullmatch("[A-Z]{3}", unit) and is_number(value) and value >= 0:
+            if (re.fullmatch("[A-Z]{3}", unit) and type(value) in (int, float)
+                    and 0 <= value <= sys.float_info.max):
                 covered += 1
-                partials[unit] = partials.get(unit, 0) + value
+                partials[unit] = partials.get(unit, 0) + Decimal(str(value))
 
+    amounts = {unit: float(value) for unit, value in partials.items() if value <= sys.float_info.max}
     reason = None
-    if not total:
+    if len(amounts) != len(partials):
+        reason = "cost_overflow"
+    elif not total:
         reason = "missing_cohort"
     elif None in rounds.values():
         reason = "conflicting_round"
@@ -373,11 +378,11 @@ def cohort_cost(raw, window):
         reason = "incomplete_outcome"
     elif not accepted:
         reason = "zero_denominator"
-    numerator = next(iter(partials.values())) if covered == total and len(partials) == 1 else None
+    numerator = next(iter(amounts.values())) if covered == total and len(partials) == len(amounts) == 1 else None
     return {
         "window": window, "coverage": make_coverage(covered, total),
         "outcome_coverage": make_coverage(known, total),
-        "observed_by_unit": partials, "unit": next(iter(partials)) if len(partials) == 1 else None,
+        "observed_by_unit": amounts, "unit": next(iter(partials)) if len(partials) == 1 else None,
         "numerator": numerator, "denominator": len(accepted) if known == total and total else None,
         "status": "unknown" if reason else "computed", "reason": reason,
         "value": numerator / len(accepted) if not reason else None,
@@ -473,7 +478,7 @@ def summarize_metrics(data):
         if entry_id:
             seen_entry_ids.add(entry_id)
         seen_entry_semantics.add(semantic_key)
-        unique_entries.append(clean_entry)
+        unique_entries.append(usage_events[usage_key])
 
         tid = as_clean_str(clean_entry.get("ticket"))
         if tid and tid not in ticket_map:
@@ -490,7 +495,7 @@ def summarize_metrics(data):
     inconclusive_tickets = set()
 
     reserved_pairs = {}
-    executed_pairs = set()
+    executed_pairs = {}
     explicitly_interrupted_pairs = set()
 
     human_intervention_tickets = set()
@@ -542,7 +547,7 @@ def summarize_metrics(data):
             pair = (tid, attempt if attempt is not None else 1)
             reserved_pairs[pair] = entry
             if entry.get("executed") is True and is_nonempty_str(entry.get("resulting_head")):
-                executed_pairs.add(pair)
+                executed_pairs.setdefault(pair, entry)
             elif entry.get("executed") is False or disposition in ("interrupted", "stale", "blocked"):
                 explicitly_interrupted_pairs.add(pair)
 
@@ -554,7 +559,7 @@ def summarize_metrics(data):
                 entry.get("executed") is True
                 and (is_nonempty_str(entry.get("resulting_head")) or bool(rev))
             ):
-                executed_pairs.add(pair)
+                executed_pairs[pair] = entry
             else:
                 explicitly_interrupted_pairs.add(pair)
 
@@ -900,7 +905,7 @@ def summarize_metrics(data):
         },
         "delivery_outcome": delivery_outcome,
         "cost_per_accepted_spec": cohort_cost(data.get("local_cohort"), window),
-        "execution_usage": execution_usage(usage_events.values(), data.get("local_usage")),
+        "execution_usage": execution_usage(usage_events.values(), data.get("local_usage"), executed_pairs.values()),
         "stage_usage": stage_usage(usage_events.values(), data.get("local_usage"), data.get("ticket")),
         "post_acceptance_effect": post_acceptance_effect,
     }

@@ -28,6 +28,23 @@ def snapshot_tree(root_dir):
 
 
 class DeliverSpecMetricsTest(unittest.TestCase):
+    def test_correction_execution_requires_evidence_and_counts_once(self):
+        reservation = dict(id="r", stage="correction_reservation", ticket="#1", attempt=1,
+                           revision="a", executed=True, resulting_head="b")
+        outcome = dict(id="o", stage="correction_outcome", ticket="#1", attempt=1, revision="a")
+        sample = dict(revision="a", input_tokens=4, output_tokens=1)
+        for entries, count in [
+            ([dict(outcome, disposition=state)], 0) for state in ("interrupted", "blocked", "stale")
+        ] + [
+            ([reservation], 1),
+            ([reservation, dict(outcome, disposition="success")], 1),
+        ]:
+            path = self.write_case(dict(spec="#1", entries=entries, local_usage={"r": sample, "o": sample}))
+            report = json.loads(self.run_summarizer(path).stdout)
+            self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], count)
+            self.assertEqual(report["execution_usage"]["executions"], count)
+            self.assertEqual(report["execution_usage"]["total_tokens"], 5 if count else None)
+
     def test_execution_intervals_and_inclusive_usage_on_restart(self):
         entries = [dict(id=str(i), stage=stage, revision="a1", ticket="#1", attempt=1)
                    for i, stage in enumerate(["delivery_review", "verification", "correction_reservation"])]
@@ -76,6 +93,9 @@ class DeliverSpecMetricsTest(unittest.TestCase):
         self.assertIn("10 USD", self.run_summarizer(path, False).stdout)
         for rounds, reason, coverage in [
             ([failed], "zero_denominator", "1/1"),
+            ([dict(failed, cost=dict(value=10**333, unit="USD"))], "incomplete_cost", "0/1"),
+            ([dict(item, cost=dict(value=1e308, unit="USD")) for item in (accepted, failed)],
+             "cost_overflow", "2/2"),
             ([accepted, dict(failed, cost=dict(value=2, unit="EUR"))], "mixed_units", "2/2"),
             ([accepted, dict(failed, cost=None)], "incomplete_cost", "1/2"),
             ([accepted, dict(failed, accepted=None)], "incomplete_outcome", "2/2"),

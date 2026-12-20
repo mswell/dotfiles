@@ -269,7 +269,8 @@ Use complete half-open intervals on one shared millisecond clock.
 Wall time spans first start to last end including gaps, while observed time merges overlaps across all activities.
 Activity unions can overlap each other and must not be added.
 Missing activity evidence stays unknown.
-Exclude reservations, pauses, merge intents and explicitly unexecuted events from execution totals.
+Exclude pauses, merge intents and unexecuted reservations from execution totals.
+Count each executed correction once using the same evidence as delivery outcomes, preferring a successful outcome over a legacy reservation that records execution and resulting head.
 Link every child sample by `parent_id` to its parent event ID.
 Mark inclusive parents with `scope` set to `inclusive` so aggregate tokens count their subtree once, even though individual exclusive usage remains unknown.
 Incomplete counters, cumulative roots and unresolved or cyclic ancestry withhold totals.
