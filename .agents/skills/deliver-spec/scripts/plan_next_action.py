@@ -1090,6 +1090,7 @@ def evaluate_final_base_acceptance(snapshot, transversal, current_base_head, iso
 def plan_next_action(snapshot):
     target_base = snapshot["target_base"]
     harness = snapshot.get("harness") if isinstance(snapshot.get("harness"), dict) else {}
+    funded = harness.get("budget_sufficient", True) is True
     isolation_available = harness.get("verifier_isolation_available") is True
     local_state = snapshot.get("local_state") or {}
     base_synced = local_state.get("base_synced_to_remote", True) is not False
@@ -1230,6 +1231,7 @@ def plan_next_action(snapshot):
                 and verified_ok
                 and candidate_ok
                 and ci_green_current
+                and funded
             ):
                 return build_decision(
                     snapshot,
@@ -1289,6 +1291,9 @@ def plan_next_action(snapshot):
             elif not isolation_available:
                 reason = "verifier_isolation_unavailable"
                 detail = f"Harness has not confirmed isolation for pending merge on {pr_id}@{pr_head}"
+            elif not funded:
+                reason = "insufficient_budget"
+                detail = f"Insufficient budget for required controls on {pr_id}@{pr_head}"
             else:
                 reason = "pending_merge_reconciliation"
                 detail = f"Pending merge request on {pr_id} requires cancellation before reconciliation"
@@ -1906,6 +1911,14 @@ def plan_next_action(snapshot):
                 f"Repository deferred merge cannot guarantee staying bound to verified head {pr_id}@{pr_head}"
             ],
             unlock_condition=f"Review and merge {pr_id}@{pr_head} manually or enable head-bound merge.",
+        )
+
+    if not funded:
+        return build_decision(
+            snapshot, "pause", "insufficient_budget", ticket=tid, pr=pr_id, head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=[f"Insufficient budget for required controls on {pr_id}@{pr_head}"],
+            unlock_condition="Confirm sufficient budget and recheck all merge gates.",
         )
 
     return build_decision(
