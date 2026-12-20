@@ -208,3 +208,119 @@ rex.action{name = "codex", title = "Abrir Codex", run = function(ctx) agent(ctx,
 rex.bind(prefix .. "shift+a", "pi")
 rex.bind(prefix .. "shift+p", "pi_named")
 rex.bind(prefix .. "shift+c", "codex")
+
+local function floating(ctx, command)
+  if ctx.server or not ctx.session_id or not ctx.block_id then
+    error("Selecione um painel local do Rex", 0)
+  end
+  local source = assert(rex.call("session.describe_block", {session_id = ctx.session_id, block_id = ctx.block_id}))
+  local layout = rex.layout.block{
+    flavor = "com.superlogical.terminal.shell", options = {command = command},
+  }
+  assert(rex.call("session.new_layer", {
+    session_id = ctx.session_id, window_id = assert(source.block.window_id), layout = layout,
+    bounds = {0.1, 0.1, 0.8, 0.8}, focus = true,
+  }))
+end
+
+rex.action{name = "scratch", title = "Terminal flutuante", run = function(ctx) floating(ctx) end}
+rex.bind(prefix .. "space", "scratch")
+
+local function prompt(value, reason, detail)
+  if not value and reason ~= "cancelled" then error(detail or reason, 0) end
+  return value
+end
+
+-- Keep the whole interaction in the layer. Closing a native prompt in
+-- Rex 1.0.1 can restore keyboard focus to the source after the layer opens.
+local lookup = [=[
+import os, subprocess, sys
+from urllib.parse import quote
+
+languages = """golang solidity vlang v nodejs javascript tmux typescript zsh cpp c lua
+    rust python bash php haskell ArnoldC css html gdb""".split()
+commands = """find man tldr sed awk tr cp ls grep xargs rg ps mv kill lsof less head tail
+    tar rm rename jq cat ssh cargo git git-worktree git-status git-commit git-rebase docker
+    docker-compose stow chmod chown make""".split()
+topics = [word + "  Linguagem" for word in languages] + [word + "  Comando" for word in commands]
+
+os.environ["PATH"] += ":/opt/homebrew/bin:/usr/local/bin"
+for var in ("FZF_DEFAULT_OPTS", "FZF_DEFAULT_OPTS_FILE"):
+    os.environ.pop(var, None)
+
+def ask(title, choices, *options):
+    try:
+        result = subprocess.run(["fzf", "--prompt", title + "> ", *options],
+                                input=choices, stdout=subprocess.PIPE, text=True)
+    except OSError:
+        input("Instale o FZF e confira o PATH do Rex. Enter para fechar")
+        sys.exit()
+    if result.returncode != 0:
+        if result.returncode != 130:
+            input("Falha no FZF. Enter para fechar")
+        sys.exit()
+    return result.stdout.rstrip("\n")
+
+word = ask("cht.sh", "\n".join(topics), "--nth=1").split()[0]
+topic = word + ("/" if word in languages else "~")
+query = ask("Consulta ao cht.sh", "", "--bind=enter:print-query", "--no-info")
+curl = sys.argv[1]
+url = "https://cht.sh/" + topic + quote(query, safe="")
+try:
+    reply = subprocess.check_output([curl, "-q", "-fsS", "-G", "-d", "T", "--max-time", "15", url])
+    text = reply.decode(errors="replace")
+    print("".join(c for c in text if c.isprintable() or c in "\n\t"))
+except (OSError, subprocess.CalledProcessError):
+    print("Falha ao consultar cht.sh")
+input("Enter para fechar")
+]=]
+
+local function cheat(ctx)
+  floating(ctx, {"/usr/bin/python3", "-c", lookup, "/usr/bin/curl"})
+end
+
+rex.action{name = "cheat", title = "Consultar cht.sh", run = cheat}
+rex.bind(prefix .. "i", "cheat")
+
+local extract_urls = [=[
+import json, re, sys
+from urllib.parse import urlsplit
+
+urls = {}
+for match in re.finditer(r"""(?i)(?:^|[\s<("'\[=`])(https?://[^\s<>"`]+)""", sys.stdin.read()):
+    url = match[1]
+    if match[0].startswith("'") and url.endswith("'"):
+        url = url[:-1]
+    for left, right in ("()", "[]"):
+        if match[0].startswith(left):
+            enclosed = url.rstrip(".,;:!?")
+            if enclosed.endswith(right) and enclosed.count(right) > enclosed.count(left):
+                url = enclosed[:-1]
+    try:
+        parts = urlsplit(url)
+        if parts.hostname and parts.port != 0 and "\\" not in url and url.isprintable():
+            urls[url] = None
+    except ValueError:
+        pass
+print(json.dumps(list(urls)))
+]=]
+
+local function links(ctx)
+  if ctx.server or not ctx.block_id then error("Selecione um painel local do Rex", 0) end
+  local history = assert(rex.block.call("com.superlogical.terminal", "format", {trim = true, unwrap = true}))
+  local result = assert(rex.exec({"/usr/bin/python3", "-c", extract_urls}, {stdin = history.content}))
+  if not result.ok then error(result.stderr, 0) end
+  local urls = assert(rex.json.decode(result.stdout))
+  if #urls == 0 then error("Nenhuma URL HTTP ou HTTPS no painel", 0) end
+  local items = {}
+  for i = #urls, math.max(1, #urls - 1999), -1 do
+    table.insert(items, {id = tostring(i), title = urls[i]})
+  end
+  local id = prompt(rex.ui.pick{title = "Abrir URL", items = items})
+  if not id then return end
+  local opened = assert(rex.exec({"/usr/bin/open", assert(urls[tonumber(id)])}))
+  if not opened.ok then error("Falha ao abrir URL: " .. opened.stderr, 0) end
+end
+
+rex.action{name = "links", title = "Abrir URL do painel", run = links}
+rex.bind(prefix .. "u", "links")

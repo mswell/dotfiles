@@ -66,6 +66,13 @@ The picker uses Python 3, FZF, open sessions and directories up to two levels un
 It also includes Zoxide history and Git worktrees of discovered repositories when those tools are available.
 Keep the generated name with its path identifier to resume the session after changing directories.
 
+Press `Ctrl+a Space` to open a floating terminal and use `exit` to return to the pane.
+With `Ctrl+a i`, use FZF to choose a language or command and type the query to send to cht.sh.
+Press Enter after the response to close it.
+Use `Ctrl+a u` to choose from up to 2,000 HTTP or HTTPS links in the pane history and open the selection in your default browser.
+Esc cancels the pickers.
+Lookups and links use `/usr/bin/python3` on the Mac.
+
 Dev environment versions default to `mise latest` at install time. Pin when needed:
 ```bash
 PYTHON_VERSION=3.12.7 NODE_VERSION=22 PNPM_VERSION=10 ./setup/devenv_install.sh
