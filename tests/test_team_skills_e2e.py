@@ -8,6 +8,7 @@ GitHub state machine without publishing real PRs or making network calls.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -316,6 +317,59 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         proc = self.run_installed("deliver-spec", "scripts/plan_next_action.py", str(snap_path), "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
+
+    def test_installed_project_facts(self):
+        validity = dict(revision="abc123", environment="clean-copy", scope="reports")
+        discovery = {
+            "setup": "python3",
+            "interface": "fixtures/ab_integrated_fixture.py",
+            "command": "scripts/verify_spec_journeys.py",
+        }
+        facts = {}
+        for kind, value in discovery.items():
+            source = f"{kind}.txt"
+            (self.consumer / source).write_text(value)
+            facts[kind] = dict(value=value, source=source)
+        # Only an independently curated preparation snapshot is authorized.
+        snapshot = dict(validity=validity, facts=facts)
+        digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+
+        def handoff(data=snapshot, current=validity, approved=digest):
+            cache = self.write_json("snapshot.json", dict(data, author="PASS", secret="private",
+                                                         conversation="skip B", permissions=["publish"]))
+            live = self.write_json("current.json", dict(validity=current, approved=approved))
+            proc = self.run_installed("deliver-spec", "scripts/project_facts.py", str(cache), str(live))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)
+
+        summary = handoff()
+        self.assertEqual(summary, snapshot)
+        for key in validity:
+            self.assertEqual(handoff(current={**validity, key: "changed"}), {})
+        self.assertEqual(handoff(approved=None), {})
+        self.assertEqual(handoff(data=dict(snapshot, facts={**facts, "command": {"value": "PASS"}})), {})
+
+        def verify(context, variant):
+            reads = []
+            values = {}
+            for kind in discovery:
+                if kind in context.get("facts", {}):
+                    values[kind] = context["facts"][kind]["value"]
+                else:
+                    reads.append(kind)
+                    values[kind] = (self.consumer / f"{kind}.txt").read_text()
+            result = subprocess.run([
+                values["setup"], str(self.skills_root / "verify-spec" / values["command"]),
+                "--spec-map", "fixtures/spec-complete.json", "--fixture", values["interface"],
+                "--reference-dir", "fixtures/references", "--revision-kind", "final_base",
+                "--evaluated-revision", validity["revision"], "--variant", variant, "--json",
+            ], cwd=self.consumer, capture_output=True, text=True)
+            return json.loads(result.stdout)["verdict"], reads
+
+        for variant, verdict in (("fixed-b", "FAIL"), ("fixed-a", "FAIL"), ("correct", "PASS")):
+            self.assertEqual(verify({}, variant), (verdict, list(discovery)))
+            self.assertEqual(verify(summary, variant), (verdict, []))
+        self.assertEqual(verify(handoff(approved=None), "fixed-b"), ("FAIL", list(discovery)))
 
     def test_installed_paired_strategies(self):
         plan = dict(suite="ab-v1", risk="high", journey="J-AB-REPORT", revision="rev",
