@@ -46,7 +46,18 @@ The `install.sh` script offers 8 main options:
 | **[5] Install Dev Environment** | Python + Node.js + pnpm via mise | Development environment |
 | **[6] Archlinux WSL** | Arch Linux on Windows Subsystem | WSL, cross-platform development |
 | **[7] Claude for Bug Bounty** | Skills + Agents + Caido AI | AI-assisted bug bounty |
-| **[8] Install Pi Coding Agent** | Pi install + config restore | Pi agent setup |
+| **[8] macOS Setup** | macOS environment setup | macOS |
+
+### Optional Rex profile on macOS
+
+With Python 3 available, run `bash install.sh --rex preview` to inspect the plan and destination without writing files.
+Use `bash install.sh --rex install` for the Lua profile alone or select option 8 with `DOTFILES_REX=1 bash install.sh` for a full setup including Rex.
+The initial profile keeps default bindings and can be checked with `rex config check` if Rex is installed.
+The default path is `~/.config/rex/init.lua`, honoring `XDG_CONFIG_HOME` and giving `REX_CONFIG` priority.
+On conflict, review the file before using `bash install.sh --rex replace` to back it up in the adjacent hidden directory `.init.lua.dotfiles`.
+Use `bash install.sh --rex rollback` with the same destination to restore the original or remove the new profile.
+Rollback saves later edits to an adjacent `rex-edits-*` file and prints its path.
+Standalone commands leave tmux untouched and do not start Rex.
 
 Dev environment versions default to `mise latest` at install time. Pin when needed:
 ```bash

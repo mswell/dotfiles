@@ -112,7 +112,10 @@ assert_manifest_has_rule "copy_file" "$ROOT/config/hunk/config.toml" "/tmp/dotfi
 assert_manifest_has_rule "copy_file" "$ROOT/config/Ghostty/config" "/tmp/dotfiles-home/.config/ghostty/config"
 assert_manifest_has_rule "copy_file" "$ROOT/config/home/AGENTS.md" "/tmp/dotfiles-home/AGENTS.md"
 assert_manifest_has_rule "symlink" "/tmp/dotfiles-home/.config/git/themes/wellpunk-dark.gitconfig" "/tmp/dotfiles-home/.config/git/current-theme.gitconfig"
-assert_manifest_has_rule "copy_file" "$ROOT/setup/lib/theme_orchestrator.sh" "/tmp/dotfiles-home/.config/hypr/scripts/lib/theme_orchestrator.sh"
+(
+  _dotfiles_manifest_platform() { echo Linux; }
+  assert_manifest_has_rule "copy_file" "$ROOT/setup/lib/theme_orchestrator.sh" "/tmp/dotfiles-home/.config/hypr/scripts/lib/theme_orchestrator.sh"
+)
 assert_contains "$manifest" "dir||/tmp/dotfiles-home/.config/zsh"
 assert_contains "$manifest" "copy_file|$ROOT/config/zsh/runtime.zsh|/tmp/dotfiles-home/.config/zsh/runtime.zsh"
 waybar_config=$(cat "$ROOT/config/waybar/config.jsonc")

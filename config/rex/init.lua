@@ -1,0 +1,1 @@
+-- Optional Rex profile. Keep built-in bindings until custom actions are configured.

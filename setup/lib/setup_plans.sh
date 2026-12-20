@@ -41,6 +41,10 @@ setup_plan_print() {
     local option="$1" step index=0
     printf 'Plan: %s\n' "$(setup_plan_title "$option")"
     setup_plan_dependency_notes
+    if [[ "$option" == 8 && "${DOTFILES_REX:-0}" == 1 ]]; then
+        (source "${DOTFILES:-$(dirname "${BASH_SOURCE[0]}")/../..}/setup/lib/dotfiles_manifest.sh"
+         dotfiles_rex preview)
+    fi
     while IFS= read -r step; do
         index=$((index + 1))
         printf '%d. %s\n' "$index" "$step"

@@ -121,12 +121,42 @@ _dotfiles_manifest_linux_rules() {
     _dotfiles_manifest_rule copy_dir "$root/config/hypr/backgrounds/tokyonight" "$config_dir/backgrounds/tokyonight"
 }
 
+dotfiles_rex() {
+    local source
+    source="$(_dotfiles_root)/config/rex/init.lua"
+    local destination="${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}"
+    if [[ "$(_dotfiles_manifest_platform)" != Darwin ]]; then
+        echo "Rex profile requires macOS" >&2
+        return 1
+    fi
+    case "$1" in
+        rule) _dotfiles_manifest_rule rex_profile "$source" "$destination" ;;
+        preview)
+            _dotfiles_manifest_render_rule rex_profile "$source" "$destination"
+            if [[ -e "$destination" || -L "$destination" ]]; then
+                echo "Existing profile: $destination"
+            fi
+            ;;
+        install|replace|rollback)
+            if [[ "${DOTFILES_DRY_RUN:-0}" == 1 ]]; then
+                dotfiles_rex preview
+                return
+            fi
+            python3 "$(_dotfiles_root)/setup/macOS/rex_profile.py" "$source" "$destination" "$1"
+            ;;
+        *) echo "Usage: bash install.sh --rex preview|install|replace|rollback" >&2; return 2 ;;
+    esac
+}
+
 _dotfiles_manifest_rules() {
     local root config_dir platform
     root="$(_dotfiles_root)"
     config_dir="$(_dotfiles_config_dir)"
     platform="$(_dotfiles_manifest_platform)"
 
+    if [[ "$platform" == Darwin && "${DOTFILES_REX:-0}" == 1 ]]; then
+        dotfiles_rex rule
+    fi
     _dotfiles_manifest_common_rules "$root" "$config_dir"
 
     case "$platform" in
@@ -141,7 +171,9 @@ dotfiles_manifest_visit() {
 
     while IFS=$'\037' read -r action source destination; do
         [[ -z "$action" ]] && continue
-        "$callback" "$action" "$source" "$destination" || true
+        "$callback" "$action" "$source" "$destination" || {
+            if [[ "$callback" == _dotfiles_manifest_apply_rule && "$action" == rex_profile ]]; then return 1; fi
+        }
     done < <(_dotfiles_manifest_rules)
 }
 
@@ -288,6 +320,7 @@ _dotfiles_manifest_apply_rule() {
     local action="$1" source="$2" destination="$3"
 
     case "$action" in
+        rex_profile) dotfiles_rex install ;;
         dir)
             _dotfiles_log "[+] Creating directory $destination"
             mkdir -p "$destination"
