@@ -42,6 +42,27 @@ O seletor usa Python 3, FZF, sessões abertas e diretórios até dois níveis ab
 Também inclui o histórico do Zoxide e worktrees dos repositórios encontrados quando as ferramentas estão disponíveis.
 Mantenha o nome gerado com o identificador do caminho para retomar a sessão após mudar de pasta.
 
+#### Navegação opcional no Neovim
+
+O instalador do Rex copia apenas o perfil do terminal.
+Para ativar a navegação em uma abertura do Neovim, execute na raiz deste repositório com `rex` no PATH e Neovim 0.10 ou posterior.
+
+```sh
+REX_NVIM="$PWD/config/rex/nvim.lua" nvim -c 'lua dofile(vim.env.REX_NVIM)'
+```
+
+No modo normal, use `Ctrl+w` seguido de `h` (esquerda), `j` (baixo), `k` (cima) ou `l` (direita).
+Cada passo prefere uma divisão interna e só na borda procura um painel do Rex.
+Contagens maiores que um ficam no editor.
+Com tmux ativo ou fora do Rex, o arquivo mantém os mapas existentes.
+Para desativar, reabra o editor sem a opção acima.
+
+Para testar, posicione o editor entre painéis do Rex e execute `:vsplit` e `:split`.
+Atravesse cada divisão, repita o comando na borda e volte pelo perfil do Rex com `Ctrl+a` e a direção oposta.
+No Rex 1.0.1, um painel largo acima ou abaixo de várias colunas pode voltar pela coluna esquerda, exigindo mais um passo com `Ctrl+a l`.
+Em uma aba sem outros painéis, repita o movimento na borda e digite `ihjkl` seguido de Esc para confirmar que o texto ficou no editor.
+Servidores antigos podem ignorar o limite da borda e circular para o lado oposto.
+
 ## Team skills
 
 Run this from the project where you want the skills, with Node.js, npm, and Bash available.
