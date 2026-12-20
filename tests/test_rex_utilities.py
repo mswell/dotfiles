@@ -3,7 +3,10 @@ import subprocess
 import time
 import unittest
 
-from test_rex_keys import RexCase
+from test_rex_keys import FZF, RexCase
+
+
+requires_fzf = unittest.skipUnless(FZF, "requires fzf")
 
 
 class Utilities(RexCase):
@@ -71,6 +74,7 @@ end
             time.sleep(.03)
         self.fail(screen)
 
+    @requires_fzf
     def test_cht(self):
         for choice, route, response, expected in [
             ("", "golang/", "echo synthetic", "synthetic"),
@@ -93,6 +97,7 @@ end
             self.dismiss("enter")
         self.assertFalse(list(self.home.rglob("surprise")))
 
+    @requires_fzf
     def test_cht_cancel(self):
         for query in (False, True):
             self.launch("i")
