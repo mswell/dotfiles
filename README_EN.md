@@ -59,6 +59,16 @@ Use `bash install.sh --rex rollback` with the same destination to restore the or
 Rollback saves later edits to an adjacent `rex-edits-*` file and prints its path.
 Standalone commands leave tmux untouched and do not start Rex.
 
+With the managed profile and the updated Zsh files, open a local pane to apply TokyoNight from `~/.config/hypr/current-theme`.
+Run `bash config/hypr/scripts/theme-switch.sh wellpunk-light` for Day or substitute `wellpunk-dark` or `tokyonight` for Night (also the default without a preference).
+Switching sends SIGUSR1 and affects other dotfiles components.
+Prefix the command with `THEME_DRY_RUN=1` to preview the plan.
+On Rex 1.0.1 for Mac, the text, background and pane header changed without a Lua reload.
+Rex retains control of the sidebar, borders and activity indicators.
+OSC sequences also set the pane cursor and ANSI palette without changing global preferences.
+Other shells and nested tmux are excluded.
+Open a new pane after updating Zsh, rolling back the profile or setting `DOTFILES_REX=0` in the shell environment.
+
 In the local Rex client, press `Ctrl+a f`, type an FZF query and press Enter.
 Choose a session or path in the Rex list and press Enter to confirm or Esc to cancel.
 Submit an empty query to list everything and narrow your search if there are more than 2,000 results.

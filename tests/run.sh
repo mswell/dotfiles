@@ -6,6 +6,7 @@ cd "$ROOT"
 
 bash tests/test_shell_modules.sh
 if command -v zsh >/dev/null; then
+    bash tests/test_rex_theme.sh
     python3 -c 'import subprocess; subprocess.run(["zsh", "-f", "tests/test_zsh_sessionizer.zsh"], check=True, timeout=30)'
 else
     echo "Skipping Ctrl+f tests (requires zsh)"
