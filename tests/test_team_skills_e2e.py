@@ -320,6 +320,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
         case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))
+        case["comments"][0]["id"] = 123
         gh = SimulatedGitHub(spec_id=case["spec"])
         gh.open_pr(case["ticket"], case["pr"], case["current_head"])
         gh.tickets[case["ticket"]]["comments"] = [
@@ -346,7 +347,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             return (dossier, metrics, decision), observed
 
         baseline, legacy = replay({})
-        actual, usage = replay({"local_usage": {"c-review-b1": sample}})
+        actual, usage = replay({"local_usage": {"123": sample}})
         self.assertEqual(actual, baseline)
         self.assertEqual(legacy["coverage"]["model"], "0/2")
         self.assertEqual(usage["coverage"]["model"], "1/2")
@@ -358,6 +359,10 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(review["total_tokens"], 120)
         self.assertIsNone(verification["input_tokens"])
         self.assertEqual(verification["unknown"]["input_tokens"], "missing")
+        for private in ("transcript.jsonl", "12345678-1111-1111-1111-123456789abc"):
+            _, filtered = replay({"local_usage": {"123": dict(sample, model=private)}})
+            self.assertNotIn(private, json.dumps(filtered))
+            self.assertEqual(filtered["rows"][0]["unknown"]["model"], "invalid")
 
     def test_external_candidate_failure_pauses_without_reserving_a_correction(self):
         gh = SimulatedGitHub()

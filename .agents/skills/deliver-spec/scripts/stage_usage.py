@@ -13,12 +13,18 @@ def label(value):
             and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,79}", value))
 
 
+def public_alias(value):
+    return (label(value)
+            and not re.search(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", value, re.I)
+            and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]{0,15}(?:-[a-zA-Z0-9]{1,16}|[.][0-9]{1,4})*", value))
+
+
 def stage_usage(entries, samples, ticket=None):
     samples = samples if isinstance(samples, dict) else {}
     rows = []
     for entry in entries:
         event = entry.get("id")
-        sample = samples.get(event) if isinstance(event, str) else None
+        sample = samples.get(str(event)) if type(event) in (str, int) else None
         revision = entry.get("revision") or entry.get("head")
         stage = entry.get("stage")
         row = {"stage": stage if isinstance(stage, str) and re.fullmatch(r"[a-z_]{1,64}", stage) else None, "unknown": {}}
@@ -42,7 +48,7 @@ def stage_usage(entries, samples, ticket=None):
         record("ticket", issue, isinstance(issue, str) and re.fullmatch(r"#?[0-9]+", issue))
         record("attempt", attempt, type(attempt) is int and attempt >= 0)
         record("revision", revision, label(revision))
-        record("model", sample.get("model"), label(sample.get("model")))
+        record("model", sample.get("model"), public_alias(sample.get("model")))
         record("source", sample.get("source"), sample.get("source") in ("harness", "manual", "fixture"))
         for field in ("input_tokens", "cached_input_tokens", "output_tokens", "duration_ms"):
             value = sample.get(field)
