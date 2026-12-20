@@ -48,11 +48,13 @@ class DeliverSpecMetricsTest(unittest.TestCase):
     def test_resumed_reservation_retains_execution_evidence(self):
         reservation = dict(id="r", stage="correction_reservation", ticket="#1", attempt=1, revision="a")
         sample = dict(revision="a", input_tokens=4, output_tokens=1)
-        for key in ("r", "s"):
+        for key, source in [("r", "r"), ("s", "s"), ("r", "alias")]:
             completed = dict(reservation, id=key, executed=True, resulting_head="b", evidence="commit b")
+            if source != key:
+                completed["duplicate_ids"] = [source]
             for entries in ([reservation, completed], [completed, reservation]):
                 with self.subTest(entries=entries):
-                    path = self.write_case(dict(spec="#1", entries=entries, local_usage={key: sample}))
+                    path = self.write_case(dict(spec="#1", entries=entries, local_usage={source: sample}))
                     report = json.loads(self.run_summarizer(path).stdout)
                     self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 1)
                     usage = report["execution_usage"]

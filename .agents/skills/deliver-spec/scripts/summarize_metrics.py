@@ -479,11 +479,14 @@ def summarize_metrics(data):
         if (reservation and usage_key in usage_events
                 and clean_entry.get("executed") is True and is_nonempty_str(clean_entry.get("resulting_head"))):
             usage_events[usage_key].update(executed=True, resulting_head=clean_entry["resulting_head"])
-        if not entry_id or entry_id not in seen_entry_ids:
+        if not entry_id or entry_id not in seen_entry_ids or (reservation and usage_key in usage_events):
             aliases = clean_entry.get("duplicate_ids")
             aliases = list(aliases) if isinstance(aliases, list) else []
             if usage_key in usage_events:
-                usage_events[usage_key]["duplicate_ids"].extend([clean_entry.get("id"), *aliases])
+                event = usage_events[usage_key]
+                if clean_entry.get("id") != event.get("id"):
+                    aliases.append(clean_entry.get("id"))
+                event["duplicate_ids"].extend(aliases)
             else:
                 usage_events[usage_key] = dict(clean_entry, duplicate_ids=aliases)
 
