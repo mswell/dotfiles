@@ -35,6 +35,13 @@ Use `bash install.sh --rex rollback` com o mesmo destino para restaurar o origin
 A reversão salva edições posteriores em um arquivo vizinho `rex-edits-*` e imprime o caminho.
 Os comandos isolados não iniciam o Rex nem alteram o tmux.
 
+No cliente local do Rex, pressione `Ctrl+a f`, digite uma busca do FZF e pressione Enter.
+Escolha uma sessão ou caminho na lista do Rex e confirme com Enter ou cancele com Esc.
+Para listar tudo, envie uma busca vazia e refine se houver mais de 2.000 resultados.
+O seletor usa Python 3, FZF, sessões abertas e diretórios até dois níveis abaixo de `~`, `~/Projects`, `~/Work` e `~/.config`.
+Também inclui o histórico do Zoxide e worktrees dos repositórios encontrados quando as ferramentas estão disponíveis.
+Mantenha o nome gerado com o identificador do caminho para retomar a sessão após mudar de pasta.
+
 ## Team skills
 
 Run this from the project where you want the skills, with Node.js, npm, and Bash available.

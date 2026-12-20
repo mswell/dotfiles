@@ -31,6 +31,10 @@ class RexKeys(unittest.TestCase):
             if Path(socket).is_socket() or server.poll() is not None:
                 break
             time.sleep(.03)
+        self.home = home.resolve()
+        self.env = env
+        self.cli = ["rex", "-S", socket, "--autostart=false"]
+        self.profile = profile
         result = json.loads(subprocess.check_output(
             ["rex", "-S", socket, "--autostart=false", "keymap", "--json"], env=env))
         self.assertEqual(result["diagnostics"], [])
@@ -38,6 +42,109 @@ class RexKeys(unittest.TestCase):
         for binding in result["bindings"]:
             key = (binding.get("mode"), ">".join(binding["keys"]))
             self.bindings.setdefault(key, (binding["action"], binding.get("args", {})))
+
+    def rx(self, *args, script=None):
+        return subprocess.check_output(self.cli + list(args), env=self.env, input=script, text=True)
+
+    def choose(self, query, path="", cancel=False, client="client:test", remote=False):
+        # Drive the installed action in Rex's Lua VM with a simulated Mac UI.
+        # All session calls still use the disposable server.
+        script = """
+local run
+rex.action = function(a) if a.name == "sessionizer" then run = a.run end end
+""" + self.profile.read_text() + """
+local result = {}
+rex.ui.input = function() return rex.args.query, "cancelled" end
+rex.ui.pick = function(opts)
+  result.items = opts.items
+  for _, item in ipairs(opts.items) do
+    if not rex.args.cancel and item.subtitle == rex.args.path then return item.id end
+  end
+  return nil, "cancelled"
+end
+rex.client.queue = function(name, args)
+  assert(name == "session.select")
+  result.selected = args.session_id
+end
+local ok, err = pcall(run, {client_id = rex.args.client, server = rex.args.server})
+if not ok then result.error = tostring(err) end
+return result
+"""
+        args = dict(query=query, path=str(path), cancel=cancel)
+        if remote:
+            args["server"] = "remote"
+        if client:
+            args["client"] = client
+        return json.loads(self.rx("do", "-", "--args", json.dumps(args), script=script))
+
+    @unittest.skipUnless(shutil.which("fzf"), "requires fzf")
+    def test_projects(self):
+        project = self.home / "Projects/company/demo one"
+        other = self.home / "Work/demo one"
+        for path in (project, other):
+            path.mkdir(parents=True)
+        (self.home / "alias").symlink_to(project)
+        result = self.choose("'demo one", project)
+        self.assertNotIn("error", result)
+        self.assertCountEqual([row["subtitle"] for row in result["items"]], [str(project), str(other)])
+        session = result["selected"]
+        self.rx("send", "-s", session, "pwd > initial-directory; cd /")
+        self.rx("send-key", "-s", session, "Enter")
+        marker = project / "initial-directory"
+        for _ in range(100):
+            if marker.exists() and marker.stat().st_size:
+                break
+            time.sleep(.03)
+        self.assertEqual(marker.read_text().strip(), str(project))
+        self.assertEqual(self.choose("'demo one", project)["selected"], session)
+        self.assertNotEqual(self.choose("'demo one", other)["selected"], session)
+        self.assertEqual(len(json.loads(self.rx("ls", "--json"))["sessions"]), 2)
+
+    @unittest.skipUnless(shutil.which("fzf"), "requires fzf")
+    def test_open_session_and_control_characters(self):
+        unusual = self.home / "other\rthing"
+        unusual.mkdir()
+        session = json.loads(self.rx("new", "manual", "--json", "--shell=none", "--", "cat"))["session_id"]
+        result = self.choose("", session)
+        self.assertNotIn("error", result)
+        self.assertEqual(result["selected"], session)
+        self.assertIn(str(unusual), [item["subtitle"] for item in result["items"]])
+
+    def test_sources_and_cancel(self):
+        project = self.home / "Projects/sample"
+        recent = self.home / "deep/nested/recent"
+        tree = recent.parent / "tree one"
+        for path in (project, recent, tree):
+            path.mkdir(parents=True)
+        (project / ".git").mkdir()
+        for name, command in {
+            "zoxide": 'echo "$HOME/deep/nested/recent"',
+            "git": """printf 'worktree %s\\0' "$HOME/deep/nested/tree one" """,
+            "fzf": "cat",
+        }.items():
+            tool = self.home / name
+            tool.write_text("#!/bin/sh\n" + command + "\n")
+            tool.chmod(0o700)
+        self.env["PATH"] = str(self.home) + ":" + self.env["PATH"]
+        before = self.rx("ls", "--json")
+        result = self.choose("", tree, cancel=True)
+        self.assertNotIn("error", result)
+        paths = [item["subtitle"] for item in result["items"]]
+        for expected in (project, recent, tree):
+            self.assertIn(str(expected), paths)
+        self.assertNotIn("selected", result)
+        self.assertEqual(self.rx("ls", "--json"), before)
+        self.assertIn("cliente", self.choose("", tree, client=None)["error"])
+        self.assertIn("cliente", self.choose("", tree, remote=True)["error"])
+        self.assertNotIn("selected", self.choose(None, tree))
+        self.assertEqual(self.rx("ls", "--json"), before)
+
+
+    def test_missing_fzf(self):
+        # Simulate a machine with no fzf, including in Homebrew's fallback paths.
+        (self.home / "sitecustomize.py").write_text("import shutil\nshutil.which = lambda name: None\n")
+        self.env["PYTHONPATH"] = str(self.home)
+        self.assertIn("brew install fzf", self.choose("")["error"])
 
     def check(self, shortcut, action, mode=None, **args):
         sequence = shortcut if mode else "ctrl+a>" + shortcut
@@ -64,6 +171,7 @@ class RexKeys(unittest.TestCase):
         self.check(",", "client.tab.rename")
         self.check("z", "pane.zoom")
         self.check("s", "session.switch")
+        self.check("f", "sessionizer")
 
 
 if __name__ == "__main__":
