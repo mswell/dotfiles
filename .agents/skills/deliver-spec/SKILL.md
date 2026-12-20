@@ -45,6 +45,23 @@ To compute the mechanical next queue decision reproducibly without adding a sepa
 - **Output decision**: `mode` (`read_only`), `live_recheck_required` (`true`), proposed `action` (`cancel_pending_merge`, `wait_for_merge`, `pause`, `sync_and_cleanup`, `sync_base`, `deliver_ticket`, `verify_pr`, `verify_spec_candidate`, `wait_for_ci`, `correct_pr`, `merge_pr`, `verify_spec_final_base`, or `complete_spec`), `ticket`, `pr`, `head`, `attempts_used`, `next_attempt`, `integration_status`, `acceptance_status`, `pause_target`, `reflection_action`, `journeys`, `reproduction`, `prohibited_actions`, `reason`, `evidence`, and `unlock_condition` when applicable.
 - The planner makes no network calls, writes no state, triggers no merges, and cleans no files; always re-read live GitHub state before executing any side effect.
 
+### Simulate a risk profile locally
+
+Add `--simulate-profile` to the planner command for an advisory `profile_simulation` alongside the unchanged Standard decision in text or JSON.
+On the selected ticket, supply current observations such as `"risk":{"kind":"reversible_docs","persistence":false,"permissions":false,"verifier_change":false}`.
+Set a flag to true for changes to persistence, permissions or the verifier itself.
+Use false only after ruling the risk out.
+Optionally supply the measured ticket `cost` as in the metrics input, with a nonnegative finite value and three uppercase currency letters.
+Missing or malformed cost stays unknown and implies no savings.
+
+- `reversible_docs` suggests Light with shorter preparation, concise output and focused optional investigations.
+- `feature` suggests Standard with the usual investigation and review.
+- `sensitive_migration`, any true flag or unknown risk suggests Rigorous with deeper negative checks, failure investigation and risk review.
+  Missing tickets, incomplete risk data and unrecognized risk fields count as unknown.
+
+Refresh the snapshot on each discovery and discard any previous optional shortcuts.
+Keep this comparison local and never apply it to queue decisions, merges, mandatory controls, agent calls, model, budget or permissions.
+
 ### Evidence required on resume
 
 For each `verification` or `spec_verification` record, only the JSON boolean `verifier_isolated: true` establishes isolation.
