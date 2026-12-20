@@ -30,10 +30,12 @@ rex.ui.pick = function(opts)
 end
 rex.ui.input = function() return rex.args.query, "cancelled" end
 """
-        return self.rx("do", *self.target, "-", "--action", action, "--args", json.dumps(args),
-                       script=script + self.profile.read_text()
-                       .replace("/usr/bin/curl", str(self.home / "bin/curl"))
-                       .replace("/usr/bin/open", str(self.home / "bin/open")))
+        return subprocess.check_output(
+            self.cli + ["do", *self.target, "-", "--action", action, "--args", json.dumps(args)],
+            env=self.env, text=True, stderr=subprocess.PIPE,
+            input=script + self.profile.read_text()
+            .replace("/usr/bin/curl", str(self.home / "bin/curl"))
+            .replace("/usr/bin/open", str(self.home / "bin/open")))
 
     def dismiss(self, key):
         block = self.focus()
@@ -78,8 +80,8 @@ rex.ui.input = function() return rex.args.query, "cancelled" end
 
     def test_links(self):
         self.stub("open", "exit 0")
-        url = "https://example.test/a(b)?x=1&y=$HOME#section,"
-        self.rx("send", *self.target, "--", "ftp://bad https:///bad http://first.test " + "URL=" + url + " `http://quoted.test`\n" + "line\n" * 100)
+        url = "https://example.test/O'Reilly/a(b)?x=1&y=$HOME#section,"
+        self.rx("send", *self.target, "--", "ftp://bad https:///bad http://first.test " + "URL=" + url + " 'http://quoted.test'\n" + "line\n" * 100)
         for _ in range(80):
             if "line" in self.rx("capture", *self.target, "--trim"):
                 break
@@ -93,13 +95,15 @@ rex.ui.input = function() return rex.args.query, "cancelled" end
         self.launch("u", choice="http://quoted.test")
         self.assertEqual(args.read_text().splitlines(), ["http://quoted.test"])
         self.stub("open", "exit 1")
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(subprocess.CalledProcessError) as error:
             self.launch("u", choice=url)
+        self.assertIn("Falha ao abrir URL", error.exception.stderr)
         self.assertEqual(self.focus(), self.block)
 
     def test_empty(self):
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(subprocess.CalledProcessError) as error:
             self.launch("u")
+        self.assertIn("Nenhuma URL HTTP ou HTTPS", error.exception.stderr)
         self.assertEqual(self.focus(), self.block)
 
 
