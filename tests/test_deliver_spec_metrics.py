@@ -78,6 +78,23 @@ class DeliverSpecMetricsTest(unittest.TestCase):
         self.assertIsNone(incomplete["wall_ms"])
         self.assertEqual(incomplete["interval_coverage"], "1/2")
 
+    def test_cohort_boolean_number_conflicts_are_order_independent(self):
+        accepted = dict(id="a", spec="#1", accepted=True, cost=dict(value=11, unit="EUR"))
+        failed = dict(id="b", spec="#2", accepted=False, cost=dict(value=0, unit="EUR"))
+        for valid, invalid in [
+            (failed, dict(failed, cost=dict(value=False, unit="EUR"))),
+            (dict(failed, accepted=True), dict(failed, accepted=1)),
+        ]:
+            for pair in [(valid, invalid), (invalid, valid)]:
+                with self.subTest(pair=pair):
+                    path = self.write_case(dict(spec="#1", local_cohort=[accepted, *pair]))
+                    metric = json.loads(self.run_summarizer(path).stdout)["cost_per_accepted_spec"]
+                    self.assertEqual(metric["status"], "unknown")
+                    self.assertIsNone(metric["value"])
+                    self.assertEqual(metric["reason"], "conflicting_round")
+                    self.assertEqual(metric["coverage"]["ratio"], "1/2")
+                    self.assertEqual(metric["outcome_coverage"]["ratio"], "1/2")
+
     def test_cohort_counts_failed_rounds_and_distinct_accepted_specs(self):
         accepted = dict(id="r1", spec="#1", accepted=True, cost=dict(value=8, unit="USD"))
         failed = dict(id="r2", spec="#2", accepted=False, cost=dict(value=2, unit="USD"))

@@ -328,6 +328,17 @@ def evaluate_safety_and_sharing(data, hygiene):
     return sharing, safety
 
 
+def same_round(previous, current):
+    if previous != current:
+        return False
+    # Dict equality treats False as 0 and True as 1, unlike the metric validators.
+    if isinstance(previous.get("accepted"), bool) != isinstance(current.get("accepted"), bool):
+        return False
+    cost = previous.get("cost")
+    return (not isinstance(cost, dict)
+            or isinstance(cost.get("value"), bool) == isinstance(current["cost"].get("value"), bool))
+
+
 def cohort_cost(raw, window):
     rounds = {}
     missing_ids = 0
@@ -335,7 +346,7 @@ def cohort_cost(raw, window):
         key = as_clean_str(item.get("id")) if isinstance(item, dict) else ""
         if not key:
             missing_ids += 1
-        elif key in rounds and rounds[key] != item:
+        elif key in rounds and not same_round(rounds[key], item):
             rounds[key] = None
         else:
             rounds[key] = item
