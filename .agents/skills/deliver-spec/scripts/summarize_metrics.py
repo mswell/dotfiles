@@ -7,6 +7,10 @@ from pathlib import Path
 import re
 import sys
 
+sys.dont_write_bytecode = True
+from check_dossier import equivalence_key
+from stage_usage import stage_usage, usage_lines
+
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
 VERIFICATION_STAGES = frozenset({"verification", "spec_verification"})
@@ -370,6 +374,7 @@ def summarize_metrics(data):
     ignored_unattributed = 0
     seen_entry_ids = set()
     seen_entry_semantics = set()
+    usage_events = {}
     unique_entries = []
     dossier_duplicates_removed = 0
 
@@ -393,6 +398,16 @@ def summarize_metrics(data):
             as_clean_str(clean_entry.get("disposition")),
             as_clean_str(clean_entry.get("failure_class")),
         )
+
+        # Usage distinguishes separate evidence even when the legacy outcome is identical.
+        if not entry_id or entry_id not in seen_entry_ids:
+            usage_key = (semantic_key, equivalence_key(clean_entry))
+            aliases = clean_entry.get("duplicate_ids")
+            aliases = list(aliases) if isinstance(aliases, list) else []
+            if usage_key in usage_events:
+                usage_events[usage_key]["duplicate_ids"].extend([clean_entry.get("id"), *aliases])
+            else:
+                usage_events[usage_key] = dict(clean_entry, duplicate_ids=aliases)
 
         if (entry_id and entry_id in seen_entry_ids) or semantic_key in seen_entry_semantics:
             dossier_duplicates_removed += 1
@@ -827,6 +842,7 @@ def summarize_metrics(data):
             "regression_duplicates_removed": regression_duplicates_removed,
         },
         "delivery_outcome": delivery_outcome,
+        "stage_usage": stage_usage(usage_events.values(), data.get("local_usage"), data.get("ticket")),
         "post_acceptance_effect": post_acceptance_effect,
     }
 
@@ -859,6 +875,7 @@ def format_human_summary(report):
         f"  Escape rate: {post['escape_rate']['ratio']} (status: {post['escape_rate']['status']})",
         f"  Linked/observed regressions: {len(post['regressions'])}",
     ]
+    lines.extend(usage_lines(report["stage_usage"]))
     return "\n".join(lines)
 
 

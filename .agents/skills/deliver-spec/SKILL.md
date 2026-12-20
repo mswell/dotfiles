@@ -233,6 +233,24 @@ If a dossier-only write cannot be confirmed, keep that evidence in the active do
 Continue delivery under the existing orchestration gates.
 Those gates still apply to required correction, merge-intent, and pause records.
 
+### Observe stage usage locally
+
+Starting with the first delivery, retain an optional top-level `local_usage` map **only in the local input** to both dossier and metrics commands.
+Key it by the existing unique event `id` from attributable comments or entries, never by a session identifier.
+Carry that map separately when passing reconstructed entries to metrics.
+For example, a synthetic local measurement for event `c1` is:
+
+```json
+{"local_usage":{"c1":{"revision":"b1","source":"fixture","model":"example-1","input_tokens":100,"cached_input_tokens":60,"output_tokens":20,"duration_ms":450}}}
+```
+
+Use a public model alias, source category (`harness`, `manual`, or `fixture`), matching event revision or head and nonnegative integer measurements when available.
+Record only incremental, exclusive stage usage (defaults for `counter` and `scope`).
+Leave cumulative or parent-inclusive samples out or explicitly mark them `cumulative` or `inclusive` to report unknowns.
+Cache is part of input, so total tokens here are 120.
+Both commands show `stage_usage` rows and per-field coverage over unique attributable events, with null and a reason for unknown measurements.
+Never collect transcripts or private identifiers, request telemetry, include measurements in public checkpoints or handoffs, or delay delivery when measurements are unavailable.
+
 ## Reflect on the run
 
 Use the dossier as the canonical input to a `correct`- and `reflect`-style reflection, with local transcripts as optional context when available and authorized.
