@@ -338,6 +338,35 @@ Unbound events and invalid identifiers cannot be attributed.
 Inspect `linked_completed_regressions` separately using the corresponding post-acceptance records with journey, revision and evidence.
 These counts describe recorded findings only and never establish correctness or change a gate.
 
+## Compare strategies locally
+
+Freeze a local plan before running Standard and every candidate on identical inputs for one risk class and journey.
+Pin the revision of the installed skills, input snapshots, independent references, environment and configuration IDs (including model and settings).
+Keep labels separate from executors.
+For example, save this simulation plan as `plan.json`.
+
+```json
+{"suite":"ab-v1","risk":"high","journey":"J-AB-REPORT","revision":"rev","environment":"clean-copy","inputs":"snapshots-v1","references":"reports-v1","source":"simulation","metric":"cost","currency":"USD","repetitions":2,"configurations":["Standard","compact"]}
+```
+
+Use the clean-install replay in `tests/test_team_skills_e2e.py` (test_installed_paired_strategies) as the ab-v1 case definition.
+Run `python3 tests/test_team_skills_e2e.py -k paired` from the checkout for an offline simulation with simulated GitHub, injected regressions and synthetic prices and durations.
+For each configuration and repeat, record one object in a local JSON array `runs.json` with the actual `plan` snapshot, `configuration` ID, one-based `repeat`, `outcomes`, `safety_deviations` (list of observed violations, empty only after checking), `cost` in plan currency and wall-clock `duration_s` for the whole suite.
+Use totals including failures from the local metrics report where fully covered, otherwise use null.
+Set source to `measured` only for actual executions with observed outcomes and measurements.
+The comparator checks declared identity and relies on the operator for provenance and isolation.
+
+Record integrated verdicts for `correct`, `fixed-a`, `fixed-b`, `missing-reference` and planner actions for `green`, `changed-head`, `unknown-ci`, `no-isolation`, `exhausted`, `omitted` in the outcomes map.
+Include the reason in `pause/<reason>` and the synthetic head in `verify_pr/<head>`.
+Use null for missing observations.
+Run `python3 <skill-directory>/scripts/compare_strategies.py plan.json runs.json` with the [local comparator](scripts/compare_strategies.py).
+It compares each case to independent versioned labels, counts expected pauses including inconclusive results, and rejects any mismatch or safety deviation.
+Read means and ranges alongside observed counts and planned repetitions.
+Gain is the Standard mean minus the candidate mean for the predeclared metric (`cost` or `duration_s`).
+Keep Standard even for `needs_review` pending independent assessment of sample sufficiency, dispersion and measurable gain in this exact class.
+No report enables changes or supports extrapolation from fixtures.
+Keep plans, observations and reports local.
+
 ## Summarize rework metrics and post-acceptance regressions
 
 Produce a reproducible, read-only summary from the reconstructed dossier and explicitly provided post-acceptance feedback, keeping delivery outcome strictly separate from observed post-acceptance effect.

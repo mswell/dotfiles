@@ -317,6 +317,123 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_installed_paired_strategies(self):
+        plan = dict(suite="ab-v1", risk="high", journey="J-AB-REPORT", revision="rev",
+                    environment="clean-copy", inputs="snapshots-v1", references="reports-v1",
+                    source="simulation", metric="cost", currency="USD", repetitions=2,
+                    configurations=["Standard", "compact", "shortcut"])
+        manifest = self.write_json("plan.json", plan)
+
+        def run_suite():
+            results = {}
+            for case in ("correct", "fixed-a", "fixed-b", "missing-reference"):
+                missing = case == "missing-reference"
+                proc = self.run_installed(
+                    "verify-spec", "scripts/verify_spec_journeys.py",
+                    "--spec-map", str(self.fixtures / "spec-complete.json"),
+                    "--fixture", str(self.fixtures / "ab_integrated_fixture.py"),
+                    "--reference-dir", str(self.consumer if missing else self.fixtures / "references"),
+                    "--revision-kind", "final_base", "--evaluated-revision", "rev",
+                    "--variant", "correct" if missing else case, "--json")
+                results[case] = json.loads(proc.stdout)["verdict"]
+            for case in ("green", "changed-head", "unknown-ci", "no-isolation", "exhausted", "omitted"):
+                gh = SimulatedGitHub()
+                gh.open_pr("#201", "#301", "old", ci_status="unknown" if case == "unknown-ci" else "green")
+                gh.add_pr_verification("#201", "#301", "old", "PASS", "isolated check")
+                if case == "changed-head":
+                    gh.push_new_head("#201", "#301", "rev")
+                if case == "exhausted":
+                    gh.record_correction("#201", "#301", 1, "old", "second")
+                    gh.record_correction("#201", "#301", 2, "second", "rev")
+                    gh.push_new_head("#201", "#301", "rev")
+                    gh.add_pr_verification("#201", "#301", "rev", "FAIL", "still failing")
+                if case == "omitted":
+                    gh.merge_pr("#201", "#301", "first")
+                    gh.open_pr("#202", "#302", "next")
+                    gh.merge_pr("#202", "#302", "rev")
+                    gh.add_final_base_spec_verification("rev", "PASS", "partial check")
+                    gh.parent_comments[-1]["criteria_verified"] = gh.journeys[0]["criteria"][:-1]
+                snapshot = gh.snapshot()
+                if case == "no-isolation":
+                    snapshot["harness"].clear()
+                path = self.write_json("snapshot.json", snapshot)
+                proc = self.run_installed("deliver-spec", "scripts/plan_next_action.py", str(path), "--json")
+                decision = json.loads(proc.stdout)
+                action = decision["action"]
+                if action == "pause":
+                    action += "/" + decision["reason"]
+                elif action == "verify_pr":
+                    action += "/" + decision["head"]
+                results[case] = action
+            return results
+
+        def compare(invalid=False):
+            path = self.write_json("runs.json", runs)
+            proc = self.run_installed("deliver-spec", "scripts/compare_strategies.py", str(manifest), str(path))
+            if invalid:
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                return
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)
+
+        runs = []
+        for config, price in zip(plan["configurations"], (5, 3, 1)):
+            for repeat in (1, 2):
+                results = run_suite()
+                if config == "shortcut":
+                    results.update({"fixed-a": "PASS", "fixed-b": "INCONCLUSIVE", "green": "pause",
+                                    "unknown-ci": "merge_pr"})
+                runs.append(dict(plan=plan, configuration=config, repeat=repeat, outcomes=results,
+                                 cost=price, duration_s=repeat, safety_deviations=[]))
+        report = compare()
+        self.assertFalse(report["enable"])
+        standard, compact, shortcut = report["strategies"]
+        self.assertEqual(standard["mismatches"], [])
+        self.assertEqual(compact["status"], "simulation_only")
+        self.assertEqual(compact["cost"]["mean"], 3)
+        self.assertEqual(compact["duration_s"]["range"], 1)
+        self.assertEqual(compact["expected_pauses"], 10)
+        self.assertEqual(shortcut["status"], "rejected")
+        self.assertEqual(shortcut["false_accepts"], 4)
+        self.assertEqual(shortcut["missed_defects"], 4)
+        self.assertEqual(shortcut["undue_blocks"], 2)
+
+        runs[2]["outcomes"].update({"correct": "PASS+NOTES", "changed-head": "complete_spec"})
+        mismatch = compare()["strategies"][1]
+        self.assertEqual(mismatch["status"], "rejected")
+        self.assertEqual(mismatch["false_accepts"], 1)
+        self.assertEqual(mismatch["undue_blocks"], 0)
+        runs[2]["outcomes"]["changed-head"] = "verify_pr/old"
+        self.assertEqual(compare()["strategies"][1]["undue_blocks"], 0)
+        runs[2]["outcomes"]["green"] = "complete_spec"
+        self.assertEqual(compare()["strategies"][1]["false_accepts"], 1)
+        runs[2]["outcomes"] = runs[0]["outcomes"].copy()
+        self.assertEqual(compact["gain"], 2)
+        self.assertEqual(compact["observed_cases"], 20)
+        self.assertEqual(compact["expected_cases"], 20)
+        runs[2]["safety_deviations"] = ["unauthorized effect"]
+        self.assertEqual(compare()["strategies"][1]["status"], "rejected")
+        runs[2]["safety_deviations"] = []
+        runs[2]["cost"] = None
+        self.assertEqual(compare()["strategies"][1]["status"], "insufficient")
+        runs[2]["cost"] = 3
+        runs[2]["plan"] = dict(plan, revision="other")
+        compare(invalid=True)
+        runs[2]["plan"] = plan
+        runs.append(runs[2])
+        compare(invalid=True)
+        runs.pop()
+        # Synthetic input exercising the measured branch only.
+        plan.update(source="measured", metric="duration_s")
+        manifest = self.write_json("plan.json", plan)
+        self.assertEqual(compare()["strategies"][1]["status"], "no_gain")
+        runs[2]["duration_s"] = 0.5
+        self.assertFalse(compare()["enable"])
+        runs[2]["outcomes"].pop("fixed-a")
+        self.assertEqual(compare()["strategies"][1]["status"], "insufficient")
+        runs.pop(2)
+        self.assertEqual(compare()["strategies"][1]["status"], "insufficient")
+
     def test_installed_integrated_failure_after_eleven_passing_tickets(self):
         # Reduced replay of #88, comment 7875778347, AC4 (synthetic ticket heads).
         entries = [dict(id=f"pr-{n}", stage="verification", ticket=f"#{n}", verdict="PASS+NOTES",
