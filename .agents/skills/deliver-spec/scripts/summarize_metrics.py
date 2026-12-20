@@ -473,8 +473,12 @@ def summarize_metrics(data):
         )
 
         # Usage distinguishes separate evidence even when the legacy outcome is identical.
+        usage_key = (semantic_key, equivalence_key(clean_entry))
+        # A resumed reservation can supply proof of execution after the first snapshot.
+        if (usage_key in usage_events and clean_entry.get("stage") == "correction_reservation"
+                and clean_entry.get("executed") is True and is_nonempty_str(clean_entry.get("resulting_head"))):
+            usage_events[usage_key].update(executed=True, resulting_head=clean_entry["resulting_head"])
         if not entry_id or entry_id not in seen_entry_ids:
-            usage_key = (semantic_key, equivalence_key(clean_entry))
             aliases = clean_entry.get("duplicate_ids")
             aliases = list(aliases) if isinstance(aliases, list) else []
             if usage_key in usage_events:
