@@ -28,7 +28,8 @@ cd dotfiles
 
 Com Python 3 disponível, use `bash install.sh --rex preview` para ver o plano e o destino sem escrever arquivos.
 Use `bash install.sh --rex install` para instalar apenas o perfil Lua ou escolha a opção 8 com `DOTFILES_REX=1 bash install.sh` para incluí-lo na instalação completa.
-O perfil inicial mantém os atalhos padrão e pode ser validado com `rex config check` se o Rex estiver instalado.
+O perfil personaliza os atalhos com o prefixo `Ctrl+a`.
+Confira o arquivo com `rex config check` e consulte o [guia de atalhos, validação e retorno ao tmux](docs/rex.md).
 O destino padrão é `~/.config/rex/init.lua`, respeitando `XDG_CONFIG_HOME` e, com prioridade, `REX_CONFIG`.
 Se houver conflito, revise o arquivo antes de usar `bash install.sh --rex replace`, que guarda o original na pasta oculta adjacente `.init.lua.dotfiles`.
 Use `bash install.sh --rex rollback` com o mesmo destino para restaurar o original ou remover o perfil novo.

@@ -21,6 +21,7 @@ class RexCase(unittest.TestCase):
         profile = home / ".config/rex/init.lua"
         socket = str(home / "rex.sock")
         env = dict(HOME=str(home), PATH=os.environ["PATH"], DOTFILES=os.getcwd())
+        (home / ".tmux.conf").write_text("set -g prefix C-a\n")
         subprocess.run(["bash", "install.sh", "--rex", "install"], env=env, check=True)
         if self.isolated_path:
             env["PATH"] = "/usr/bin:/bin"
@@ -44,7 +45,8 @@ class RexCase(unittest.TestCase):
         self.bindings = {}
         for binding in result["bindings"]:
             key = (binding.get("mode"), ">".join(binding["keys"]))
-            self.bindings.setdefault(key, (binding["action"], binding.get("args", {})))
+            self.assertNotIn(key, self.bindings)
+            self.bindings[key] = (binding["action"], binding.get("args", {}))
 
     def rx(self, *args, script=None):
         return subprocess.check_output(self.cli + list(args), env=self.env, input=script, text=True)
@@ -125,7 +127,7 @@ class RexAgents(RexCase):
                 self.assertFalse(list(self.home.rglob("surprise")))
 
 
-class RexKeys(RexCase):
+class ProjectPicker:
     def choose(self, query, path="", cancel=False, client="client:test", remote=False):
         # Drive the installed action in Rex's Lua VM with a simulated Mac UI.
         # All session calls still use the disposable server.
@@ -157,6 +159,100 @@ return result
             args["client"] = client
         return json.loads(self.rx("do", "-", "--args", json.dumps(args), script=script))
 
+
+@unittest.skipUnless(all(shutil.which(tool) for tool in ("git", "fzf", "tmux")), "requires git, fzf and tmux")
+class Migration(ProjectPicker, RexCase):
+    isolated_path = True
+
+    def test_migration(self):
+        def run(*args, **env):
+            return subprocess.check_output(args, env={**self.env, **env}, text=True)
+
+        project = self.home / "Projects/example"
+        tree = self.home / "outside/nested/tree one"
+        project.mkdir(parents=True)
+        git = ["git", "-C", project]
+        run(*git, "init", "-q")
+        run(*git, "-c", "user.email=test@example.invalid", "-c", "user.name=test",
+            "commit", "--allow-empty", "-qm", "fixture")
+        run(*git, "worktree", "add", "--quiet", "--detach", tree)
+        (self.home / "fzf").symlink_to(shutil.which("fzf"))
+        self.env["PATH"] = f"{self.home}:/usr/bin:/bin"
+        session = self.choose("tree", tree)["selected"]
+
+        def windows():
+            return json.loads(self.rx("session", "inspect", session, "--json"))["windows"]
+
+        source = windows()[0]["focused_block_id"]
+        target = ["-s", session, "-b", source]
+        marker = self.home / "ready"
+        self.rx("send", *target, f"pwd -P > {marker}")
+        self.rx("send-key", *target, "Enter")
+        for _ in range(100):
+            if marker.exists() and marker.stat().st_size:
+                break
+            time.sleep(.03)
+        self.assertEqual(marker.read_text().strip(), str(tree))
+        stub = self.home / ".local/bin/pi"
+        stub.parent.mkdir(parents=True)
+        stub.write_text('#!/bin/sh\necho "fixture $$"\npwd -P\nexec /bin/cat\n')
+        stub.chmod(0o700)
+        action, _ = self.bindings[None, "ctrl+a>shift+a"]
+        self.rx("do", *target, action)
+        origin, agent = windows()
+        block = agent["focused_block_id"]
+        for _ in range(100):
+            output = self.rx("capture", "-s", session, "-b", block, "--trim", "--unwrap")
+            if str(tree) in output:
+                break
+            time.sleep(.03)
+        self.assertEqual(output.splitlines()[1:], [str(tree)])
+        self.assertRegex(output.splitlines()[0], r"^fixture [0-9]+$")
+
+        # Each CLI call reconnects to the same server without a Mac client.
+        def process():
+            return json.loads(self.rx("block", "call", "-s", session, "-b", block, "process"))["foreground"]
+
+        before = process()
+        self.assertEqual(before["cwd"], str(tree))
+        self.assertEqual(before["pid"], int(output.split()[1]))
+        self.rx("focus", "-s", session, origin["window_id"])
+        self.assertEqual(self.choose("tree", tree)["selected"], session)
+        self.assertEqual([w["window_id"] for w in windows()], [origin["window_id"], agent["window_id"]])
+        after = process()
+        self.assertEqual(after["pid"], before["pid"])
+        self.assertEqual(after["cwd"], before["cwd"])
+
+        # Expose only the commands required by the theme switcher.
+        tools = self.home / "tools"
+        tools.mkdir()
+        for name in ("bash", "cat", "dirname", "ln", "mkdir", "readlink", "sleep", "uname", "zsh"):
+            (tools / name).symlink_to(shutil.which(name))
+        (tools / "pkill").symlink_to("/usr/bin/true")
+        for variant, color in (("wellpunk-light", "e1e2e7"), ("wellpunk-dark", "1a1b26")):
+            run("bash", "config/hypr/scripts/theme-switch.sh", variant, PATH=str(tools))
+            osc = run("zsh", "-f", "-c", "source config/zsh/runtime.zsh; rex_terminal_theme", REX_BLOCK=source)
+            self.assertIn(f"\033]11;#{color}\a", osc)
+
+        conf = self.home / ".tmux.conf"
+        self.assertEqual(conf.read_text(), "set -g prefix C-a\n")
+        tmux = [shutil.which("tmux"), "-S", self.home / "tmux.sock", "-f", conf]
+        run(*tmux, "new-session", "-d", "-s", "fixture", "-c", tree, "/bin/cat")
+        self.addCleanup(subprocess.run, tmux + ["kill-server"], env=self.env)
+        run("bash", "install.sh", "--rex", "rollback")
+        self.assertFalse(self.profile.exists())
+        self.assertEqual(conf.read_text(), "set -g prefix C-a\n")
+        self.assertEqual(run(*tmux, "show-options", "-gv", "prefix").strip(), "C-a")
+        run(*tmux, "send-keys", "-t", "fixture", "back-in-tmux", "Enter")
+        for _ in range(100):
+            screen = run(*tmux, "capture-pane", "-pt", "fixture")
+            if "back-in-tmux" in screen:
+                break
+            time.sleep(.03)
+        self.assertIn("back-in-tmux", screen)
+
+
+class RexKeys(ProjectPicker, RexCase):
     @unittest.skipUnless(shutil.which("fzf"), "requires fzf")
     def test_projects(self):
         project = self.home / "Projects/company/demo one"

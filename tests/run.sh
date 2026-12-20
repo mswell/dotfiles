@@ -12,7 +12,7 @@ else
     echo "Skipping Ctrl+f tests (requires zsh)"
 fi
 bash tests/test_rex_install.sh
-python3 tests/test_rex_keys.py
+python3 -B -m unittest discover -s tests -p 'test_rex*.py'
 if command -v nvim >/dev/null && nvim --version | grep -E '^NVIM v(0\.([1-9][0-9]+)|[1-9][0-9]*\.)' >/dev/null; then
     nvim --clean -i NONE -n -l tests/test_rex_nvim.lua
 else

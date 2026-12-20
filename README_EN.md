@@ -52,7 +52,8 @@ The `install.sh` script offers 8 main options:
 
 With Python 3 available, run `bash install.sh --rex preview` to inspect the plan and destination without writing files.
 Use `bash install.sh --rex install` for the Lua profile alone or select option 8 with `DOTFILES_REX=1 bash install.sh` for a full setup including Rex.
-The initial profile keeps default bindings and can be checked with `rex config check` if Rex is installed.
+The profile adds custom shortcuts under `Ctrl+a`.
+Run `rex config check` and see the [guide to shortcuts, validation and returning to tmux](docs/rex-en.md).
 The default path is `~/.config/rex/init.lua`, honoring `XDG_CONFIG_HOME` and giving `REX_CONFIG` priority.
 On conflict, review the file before using `bash install.sh --rex replace` to back it up in the adjacent hidden directory `.init.lua.dotfiles`.
 Use `bash install.sh --rex rollback` with the same destination to restore the original or remove the new profile.
