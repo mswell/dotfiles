@@ -6,6 +6,9 @@ from pathlib import Path
 import re
 import sys
 
+sys.dont_write_bytecode = True
+from stage_usage import stage_usage, usage_lines
+
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
 VALID_VERDICTS = ("PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE")
@@ -469,6 +472,7 @@ def check_dossier(case):
         "merge_gate": merge_gate,
         "merge_gate_reason": merge_gate_reason,
         "entries": entries,
+        "stage_usage": stage_usage(entries, case.get("local_usage"), case.get("ticket")),
     }
     return result, []
 
@@ -493,6 +497,7 @@ def format_summary(result):
             f"(reason={result['merge_gate_reason']}, verifier_isolation={str(result['verifier_isolation_available']).lower()})"
         ),
     ]
+    lines.extend(usage_lines(result["stage_usage"]))
     return "\n".join(lines)
 
 

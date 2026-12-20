@@ -63,6 +63,33 @@ class DeliverSpecMetricsTest(unittest.TestCase):
         for cov_key in ("covered", "total", "ratio"):
             self.assertIn(cov_key, metric["coverage"])
 
+    def test_local_usage_limits_and_private_fields(self):
+        data = self.load_fixture("three-tickets-interrupted-reservation-partial-window.json")
+        data["local_usage"] = {
+            "v-90-1": dict(revision="rev-90-a", model="/home/private-user", source="private-user",
+                           raw_log="private-user", duration_ms=False, input_tokens=10,
+                           cached_input_tokens=11, output_tokens=0),
+            "v-91-1": dict(revision="older", input_tokens=40),
+            "v-92-1": dict(revision="rev-92-a", counter="cumulative", input_tokens=100),
+        }
+        path = self.write_case(data)
+        result = self.run_summarizer(path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("private-user", result.stdout)
+        rows = json.loads(result.stdout)["stage_usage"]["rows"]
+        first = rows[0]
+        self.assertEqual((first["ticket"], first["attempt"]), ("#90", 0))
+        self.assertEqual(first["total_tokens"], 10)
+        self.assertEqual(first["unknown"]["cached_input_tokens"], "exceeds_input")
+        self.assertEqual(first["unknown"]["duration_ms"], "invalid")
+        self.assertEqual(rows[1]["unknown"]["input_tokens"], "unverified_revision")
+        self.assertEqual(rows[2]["unknown"]["input_tokens"], "unsupported_accounting")
+        human = self.run_summarizer(path, as_json=False)
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertNotIn("private-user", human.stdout)
+        self.assertIn("cached_input_tokens=unknown (exceeds_input)", human.stdout)
+        self.assertIn("Coverage", human.stdout)
+
     def test_issue_98_verification_scenario_three_tickets_interrupted_reservation_missing_cost_partial_window(self):
         result = self.run_summarizer(
             FIXTURES / "three-tickets-interrupted-reservation-partial-window.json",

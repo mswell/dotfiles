@@ -317,6 +317,48 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_local_usage_preserves_installed_round(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))
+        gh = SimulatedGitHub(spec_id=case["spec"])
+        gh.open_pr(case["ticket"], case["pr"], case["current_head"])
+        gh.tickets[case["ticket"]]["comments"] = [
+            dict(comment, kind=comment["stage"]) for comment in case["comments"]
+        ]
+        sample = dict(model="example-1", source="harness", input_tokens=100, cached_input_tokens=60,
+                      output_tokens=20, duration_ms=450, revision="b1", session_id="private-id")
+
+        def run(script, data):
+            path = self.write_json("round.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("private-id", result.stdout)
+            return json.loads(result.stdout)
+
+        def replay(usage):
+            dossier = run("check_dossier", dict(case, **usage))
+            metrics = run("summarize_metrics", dict(dossier, **usage))
+            decision = run("plan_next_action", dict(gh.snapshot(), **usage))
+            self.assertEqual(dossier["entries"][1]["verdict"], "PASS")
+            self.assertEqual(dossier["merge_gate"], "eligible_for_merge_gate")
+            observed = dossier.pop("stage_usage")
+            self.assertEqual(metrics.pop("stage_usage"), observed)
+            return (dossier, metrics, decision), observed
+
+        baseline, legacy = replay({})
+        actual, usage = replay({"local_usage": {"c-review-b1": sample}})
+        self.assertEqual(actual, baseline)
+        self.assertEqual(legacy["coverage"]["model"], "0/2")
+        self.assertEqual(usage["coverage"]["model"], "1/2")
+        review, verification = usage["rows"]
+        self.assertEqual(review["stage"], "delivery_review")
+        for key, value in sample.items():
+            if key != "session_id":
+                self.assertEqual(review[key], value)
+        self.assertEqual(review["total_tokens"], 120)
+        self.assertIsNone(verification["input_tokens"])
+        self.assertEqual(verification["unknown"]["input_tokens"], "missing")
+
     def test_external_candidate_failure_pauses_without_reserving_a_correction(self):
         gh = SimulatedGitHub()
         gh.open_pr("#201", "#301", "a1")

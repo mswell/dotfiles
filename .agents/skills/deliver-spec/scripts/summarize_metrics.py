@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 import sys
 
+sys.dont_write_bytecode = True
+from stage_usage import stage_usage, usage_lines
+
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
 VERIFICATION_STAGES = frozenset({"verification", "spec_verification"})
@@ -827,6 +830,7 @@ def summarize_metrics(data):
             "regression_duplicates_removed": regression_duplicates_removed,
         },
         "delivery_outcome": delivery_outcome,
+        "stage_usage": stage_usage(unique_entries, data.get("local_usage"), data.get("ticket")),
         "post_acceptance_effect": post_acceptance_effect,
     }
 
@@ -859,6 +863,7 @@ def format_human_summary(report):
         f"  Escape rate: {post['escape_rate']['ratio']} (status: {post['escape_rate']['status']})",
         f"  Linked/observed regressions: {len(post['regressions'])}",
     ]
+    lines.extend(usage_lines(report["stage_usage"]))
     return "\n".join(lines)
 
 

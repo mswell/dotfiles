@@ -1,0 +1,73 @@
+"""Project local, per-event measurements without reading or publishing harness logs."""
+
+import re
+
+
+FIELDS = ("ticket", "attempt", "revision", "model", "source", "input_tokens", "cached_input_tokens",
+          "output_tokens", "duration_ms", "total_tokens")
+
+
+def label(value):
+    return (isinstance(value, str)
+            and not value.lower().startswith(("sk-", "pk-", "sess-", "session-"))
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,79}", value))
+
+
+def stage_usage(entries, samples, ticket=None):
+    samples = samples if isinstance(samples, dict) else {}
+    rows = []
+    for entry in entries:
+        event = entry.get("id")
+        sample = samples.get(event) if isinstance(event, str) else None
+        revision = entry.get("revision") or entry.get("head")
+        stage = entry.get("stage")
+        row = {"stage": stage if isinstance(stage, str) and re.fullmatch(r"[a-z_]{1,64}", stage) else None, "unknown": {}}
+        reason = "missing"
+        if not isinstance(sample, dict):
+            sample = {}
+        elif not label(revision) or sample.get("revision") != revision:
+            sample = {}
+            reason = "unverified_revision"
+        elif sample.get("counter", "incremental") != "incremental" or sample.get("scope", "exclusive") != "exclusive":
+            sample = {}
+            reason = "unsupported_accounting"
+
+        def record(field, value, valid, failure="invalid"):
+            row[field] = value if valid else None
+            if not valid:
+                row["unknown"][field] = reason if value is None else failure
+
+        issue = entry.get("ticket", ticket)
+        attempt = entry.get("attempt")
+        record("ticket", issue, isinstance(issue, str) and re.fullmatch(r"#?[0-9]+", issue))
+        record("attempt", attempt, type(attempt) is int and attempt >= 0)
+        record("revision", revision, label(revision))
+        record("model", sample.get("model"), label(sample.get("model")))
+        record("source", sample.get("source"), sample.get("source") in ("harness", "manual", "fixture"))
+        for field in ("input_tokens", "cached_input_tokens", "output_tokens", "duration_ms"):
+            value = sample.get(field)
+            record(field, value, type(value) is int and value >= 0)
+        incoming, outgoing = row["input_tokens"], row["output_tokens"]
+        cached = row["cached_input_tokens"]
+        if cached is not None and incoming is not None and cached > incoming:
+            record("cached_input_tokens", cached, False, "exceeds_input")
+        row["total_tokens"] = None
+        if incoming is not None and outgoing is not None:
+            row["total_tokens"] = incoming + outgoing
+        else:
+            row["unknown"]["total_tokens"] = "incomplete_counts"
+        rows.append(row)
+
+    coverage = {key: f"{sum(row[key] is not None for row in rows)}/{len(rows)}" for key in FIELDS}
+    return {"rows": rows, "coverage": coverage}
+
+
+def usage_lines(report):
+    yield "Local stage usage (cache included in input)"
+    for row in report["rows"]:
+        values = []
+        for field in FIELDS:
+            value = row[field] if row[field] is not None else f"unknown ({row['unknown'][field]})"
+            values.append(f"{field}={value}")
+        yield f"  {row['stage'] or 'unknown'} " + " ".join(values)
+    yield "  Coverage " + " ".join(f"{key}={value}" for key, value in report["coverage"].items())
