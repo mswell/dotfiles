@@ -245,11 +245,36 @@ For example, a synthetic local measurement for event `c1` is:
 ```
 
 Use a public model alias, source category (`harness`, `manual`, or `fixture`), matching event revision or head and nonnegative integer measurements when available.
-Record only incremental, exclusive stage usage (defaults for `counter` and `scope`).
+Use incremental, exclusive measurements for individual rows (defaults for `counter` and `scope`).
 Leave cumulative or parent-inclusive samples out or explicitly mark them `cumulative` or `inclusive` to report unknowns.
 Cache is part of input, so total tokens here are 120.
 Both commands show `stage_usage` rows and per-field coverage over unique attributable events, with null and a reason for unknown measurements.
 Never collect transcripts or private identifiers, request telemetry, include measurements in public checkpoints or handoffs, or delay delivery when measurements are unavailable.
+
+For the local metrics command, add optional `local_cohort` alongside `window` and `local_usage`.
+Supply the complete list of rounds for that window, including failures, each with a stable unique round ID, canonical spec, explicit final acceptance and measured whole-round cost including descendants.
+
+```json
+{"local_cohort":[{"id":"r1","spec":"#88","accepted":true,"cost":{"value":8,"unit":"USD"}},{"id":"r2","spec":"#89","accepted":false,"cost":{"value":2,"unit":"USD"}}]}
+```
+
+Use three uppercase currency letters and omit unavailable costs or outcomes.
+The example yields 10 USD per distinct accepted spec, independently of ticket costs.
+Replay identical records on restart, replacing outdated snapshots before reporting.
+Conflicts, gaps, mixed currencies and zero acceptances suppress the average.
+Check partial amounts and coverage against the supplied rounds, since omitted rounds cannot be detected.
+
+For the current spec's `execution_usage`, add `intervals_ms` such as `[["active",0,30],["ci",30,80],["tool",70,100]]` to each local execution sample.
+Use complete half-open intervals on one shared millisecond clock.
+Wall time spans first start to last end including gaps, while observed time merges overlaps across all activities.
+Activity unions can overlap each other and must not be added.
+Missing activity evidence stays unknown.
+Exclude reservations, pauses, merge intents and explicitly unexecuted events from execution totals.
+Link every child sample by `parent_id` to its parent event ID.
+Mark inclusive parents with `scope` set to `inclusive` so aggregate tokens count their subtree once, even though individual exclusive usage remains unknown.
+Incomplete counters, cumulative roots and unresolved or cyclic ancestry withhold totals.
+Keep both inputs and reports local.
+
 
 ## Reflect on the run
 

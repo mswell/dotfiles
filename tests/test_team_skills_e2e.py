@@ -344,10 +344,30 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             self.assertEqual(dossier["merge_gate"], "eligible_for_merge_gate")
             observed = dossier.pop("stage_usage")
             self.assertEqual(metrics.pop("stage_usage"), observed)
-            return (dossier, metrics, decision), observed
+            executions = metrics.pop("execution_usage")
+            cost = metrics.pop("cost_per_accepted_spec")
+            return (dossier, metrics, decision), observed, executions, cost
 
-        baseline, legacy = replay({})
-        actual, usage = replay({"local_usage": {"123": sample}})
+        baseline, legacy, empty, missing = replay({})
+        actual, usage, partial, _ = replay({"local_usage": {"123": sample}})
+        self.assertEqual(empty["token_coverage"], "0/2")
+        self.assertEqual(partial["token_coverage"], "1/2")
+        self.assertIsNone(partial["total_tokens"])
+        self.assertIsNone(missing["value"])
+        instrumented, _, observed, cost = replay({
+            "local_usage": {
+                "123": dict(sample, intervals_ms=[["active", 0, 450]]),
+                "c-verify-b1": dict(sample, intervals_ms=[["ci", 450, 900]]),
+            },
+            "local_cohort": [
+                dict(id="a", spec="#88", accepted=True, cost=dict(value=8, unit="USD")),
+                dict(id="b", spec="#91", accepted=False, cost=dict(value=2, unit="USD")),
+            ],
+        })
+        self.assertEqual(instrumented, baseline)
+        self.assertEqual(observed["total_tokens"], 240)
+        self.assertEqual(observed["wall_ms"], 900)
+        self.assertEqual(cost["value"], 10)
         self.assertEqual(actual, baseline)
         self.assertEqual(legacy["coverage"]["model"], "0/2")
         self.assertEqual(usage["coverage"]["model"], "1/2")
@@ -360,13 +380,13 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertIsNone(verification["input_tokens"])
         self.assertEqual(verification["unknown"]["input_tokens"], "missing")
         case["comments"].append(dict(case["comments"][0], id="retry"))
-        _, resumed = replay({"local_usage": {"retry": sample}})
+        _, resumed, _, _ = replay({"local_usage": {"retry": sample}})
         self.assertEqual(resumed, usage)
         case["comments"].append(dict(case["comments"][1], id="another", evidence="new evidence"))
-        _, separate = replay({"local_usage": {"c-verify-b1": sample, "another": dict(sample, input_tokens=200)}})
+        _, separate, _, _ = replay({"local_usage": {"c-verify-b1": sample, "another": dict(sample, input_tokens=200)}})
         self.assertEqual([row["input_tokens"] for row in separate["rows"]], [None, 100, 200])
         for private in ("transcript.jsonl", "12345678-1111-1111-1111-123456789abc"):
-            _, filtered = replay({"local_usage": {"123": dict(sample, model=private)}})
+            _, filtered, _, _ = replay({"local_usage": {"123": dict(sample, model=private)}})
             self.assertNotIn(private, json.dumps(filtered))
             self.assertEqual(filtered["rows"][0]["unknown"]["model"], "invalid")
 

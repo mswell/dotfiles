@@ -9,7 +9,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from check_dossier import equivalence_key
-from stage_usage import stage_usage, usage_lines
+from stage_usage import execution_usage, stage_usage, usage_lines
 
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
@@ -325,6 +325,63 @@ def evaluate_safety_and_sharing(data, hygiene):
         "blocked_requests": blocked_requests,
     }
     return sharing, safety
+
+
+def cohort_cost(raw, window):
+    rounds = {}
+    missing_ids = 0
+    for item in raw if isinstance(raw, list) else []:
+        key = as_clean_str(item.get("id")) if isinstance(item, dict) else ""
+        if not key:
+            missing_ids += 1
+        elif key in rounds and rounds[key] != item:
+            rounds[key] = None
+        else:
+            rounds[key] = item
+
+    total = len(rounds) + missing_ids
+    accepted = set()
+    known = covered = 0
+    partials = {}
+    for item in rounds.values():
+        if item is None:
+            continue
+        spec = as_clean_str(item.get("spec"))
+        if spec and isinstance(item.get("accepted"), bool):
+            known += 1
+            if item["accepted"]:
+                accepted.add(spec)
+        cost = item.get("cost")
+        if isinstance(cost, dict):
+            value, unit = cost.get("value"), as_clean_str(cost.get("unit"))
+            if re.fullmatch("[A-Z]{3}", unit) and is_number(value) and value >= 0:
+                covered += 1
+                partials[unit] = partials.get(unit, 0) + value
+
+    reason = None
+    if not total:
+        reason = "missing_cohort"
+    elif None in rounds.values():
+        reason = "conflicting_round"
+    elif missing_ids:
+        reason = "missing_round_id"
+    elif len(partials) > 1:
+        reason = "mixed_units"
+    elif covered != total:
+        reason = "incomplete_cost"
+    elif known != total:
+        reason = "incomplete_outcome"
+    elif not accepted:
+        reason = "zero_denominator"
+    numerator = next(iter(partials.values())) if covered == total and len(partials) == 1 else None
+    return {
+        "window": window, "coverage": make_coverage(covered, total),
+        "outcome_coverage": make_coverage(known, total),
+        "observed_by_unit": partials, "unit": next(iter(partials)) if len(partials) == 1 else None,
+        "numerator": numerator, "denominator": len(accepted) if known == total and total else None,
+        "status": "unknown" if reason else "computed", "reason": reason,
+        "value": numerator / len(accepted) if not reason else None,
+    }
 
 
 def summarize_metrics(data):
@@ -842,6 +899,8 @@ def summarize_metrics(data):
             "regression_duplicates_removed": regression_duplicates_removed,
         },
         "delivery_outcome": delivery_outcome,
+        "cost_per_accepted_spec": cohort_cost(data.get("local_cohort"), window),
+        "execution_usage": execution_usage(usage_events.values(), data.get("local_usage")),
         "stage_usage": stage_usage(usage_events.values(), data.get("local_usage"), data.get("ticket")),
         "post_acceptance_effect": post_acceptance_effect,
     }
@@ -875,6 +934,18 @@ def format_human_summary(report):
         f"  Escape rate: {post['escape_rate']['ratio']} (status: {post['escape_rate']['status']})",
         f"  Linked/observed regressions: {len(post['regressions'])}",
     ]
+    cost = report["cost_per_accepted_spec"]
+    value = f"{cost['value']:g} {cost['unit']}" if not cost["reason"] else f"unknown ({cost['reason']})"
+    window = cost["window"]
+    lines.append(f"Cost per accepted spec: {value} (accepted specs {cost['denominator']}, "
+                 f"observed {cost['observed_by_unit']}, coverage {cost['coverage']['ratio']}, "
+                 f"outcomes {cost['outcome_coverage']['ratio']}, "
+                 f"window {window['label']} {window['start']} to {window['end']})")
+    runs = report["execution_usage"]
+    lines.append(f"Executions {runs['executions']}, reservations {runs['reservations']}, "
+                 f"tokens {runs['total_tokens']} (coverage {runs['token_coverage']}), "
+                 f"wall_ms {runs['wall_ms']}, observed_ms {runs['observed_ms']}, "
+                 f"activity_ms {runs['activity_ms']} (coverage {runs['interval_coverage']})")
     lines.extend(usage_lines(report["stage_usage"]))
     return "\n".join(lines)
 
