@@ -19,7 +19,11 @@ If you authored the implementation, hand the parent spec and target revision to 
 ## Standalone interface and procedure
 
 1. **Identify the target revision explicitly.** Accept either an explicitly identified candidate revision (`candidate`) or the integrated base (`final_base`), recording the exact revision SHA/ref. Reject missing revision identifiers or evidence collected from a different revision as `INCONCLUSIVE` with an explicit unlock condition.
-2. **Read parent spec criteria independently from ticket evidence.** Load every acceptance criterion directly from the parent spec (or its `prepare-issue` journey map) before consulting ticket PRs or author claims. Treat every parent criterion as required even if all child tickets omitted it; flag any omitted or unexercised criterion explicitly.
+2. **Read parent spec criteria independently from ticket evidence.** Load every acceptance criterion directly from the parent spec (or its `prepare-issue` journey map) before consulting ticket PRs or author claims. Keep every parent criterion in the inventory even if all child tickets omitted it.
+   In candidate mode independently check the impact reasons against the diff and both revisions.
+   Run each dispatched journey in full and report exclusions, prior coverage and deferrals separately.
+   Request wider coverage for uncertainty or shared contracts before issuing a pass.
+   On final_base start from the entire parent inventory and flag every omitted or unexercised criterion.
 3. **Execute integrated journeys in a clean session.** Run the full end-to-end journey through the consumer's real entry point against independent reference artifacts (never trusting isolated component green tests or author expectations alone).
    - For the A/B report scenario: select version `A` while `B` is latest, reopen the client in a fresh process, download through the real control and compare bytes/SHA-256 against independent reference `A`, then switch to `B`, reopen, download and compare against independent reference `B`.
    - Detect both fixed-`B` delivery and fixed-`A` delivery even when isolated component checks pass, and detect omitted parent criteria.
@@ -55,6 +59,11 @@ python3 <skill-directory>/scripts/verify_spec_journeys.py \
   --evaluated-revision <sha> \
   --variant correct
 ```
+
+For a scoped candidate supply `--candidate-plan plan.json --base-head <current-base-sha>` with the planner's JSON dispatch, the exact PR head as `--evaluated-revision` and an independent parent map containing `journey_id` on every criterion.
+Use factual impact reasons only and omit author conclusions from the handoff.
+The A/B fixture always runs its integrated sequence and reports criteria for whole dispatched journeys.
+Standalone verification without a plan and all final_base runs check every parent criterion.
 
 When running from a clean installation outside the `dotfiles` checkout, pass explicit `--spec-map`, `--fixture`, and `--reference-dir` paths so the verifier never falls back to the source checkout. Frame inventory validation also works standalone when `verify-spec` is installed without `deliver-spec`.
 

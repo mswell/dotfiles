@@ -323,6 +323,67 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_installed_candidate_scope_does_not_filter_final_inventory(self):
+        gh = SimulatedGitHub(spec_id="#88")
+        gh.journeys[0]["completing_ticket"] = "#201"
+        gh.journeys.append({"id": "audit", "criteria": ["audit-log-records-download"],
+                            "completing_ticket": "#202"})
+        gh.tickets["#201"]["candidate_impact"] = {
+            "kind": "local", "reason": "Report selector only",
+            "independent": {"audit": "Separate audit service"},
+        }
+        gh.open_pr("#201", "#301", "h1")
+        gh.add_pr_verification("#201", "#301", "h1", "PASS", "isolated")
+        decision = self.plan_next(gh, "snapshot.json")
+        self.assertEqual(decision["action"], "verify_spec_candidate")
+        plan = self.write_json("plan.json", decision)
+        parent = json.loads((ROOT / "tests/fixtures/verify-spec/spec-with-omitted-criterion.json").read_text())
+        for row in parent["criteria"]:
+            row["journey_id"] = "audit" if row["key"].startswith("audit") else "J-AB-REPORT"
+        spec = self.write_json("parent.json", parent)
+
+        def verify(kind, head, base, variant="correct"):
+            result = self.run_installed(
+                "verify-spec", "scripts/verify_spec_journeys.py",
+                "--spec-map", str(spec), "--fixture", str(self.fixtures / "ab_integrated_fixture.py"),
+                "--reference-dir", str(self.fixtures / "references"), "--variant", variant,
+                "--revision-kind", kind, "--evaluated-revision", head,
+                "--candidate-plan", str(plan), "--base-head", base, "--json")
+            self.assertTrue(result.stdout, result.stderr)
+            return json.loads(result.stdout)
+
+        candidate = verify("candidate", "h1", "base0")
+        self.assertEqual(candidate["verdict"], "PASS")
+        self.assertEqual(len(candidate["criteria"]), 4)
+        self.assertEqual(candidate["candidate_scope"], decision["candidate_scope"])
+        for head, base in (("h1", "base1"), ("h2", "base0")):
+            self.assertEqual(verify("candidate", head, base)["verdict"], "INCONCLUSIVE")
+        final = verify("final_base", "base1", "base1")
+        self.assertEqual(final["verdict"], "FAIL")
+        self.assertEqual(final["omitted_criteria"], ["audit-log-records-download"])
+        # Model an independent switch control that regresses only after integration.
+        gh.journeys[0]["criteria"].remove("switch-version-b")
+        gh.journeys.append({"id": "switch", "criteria": ["switch-version-b"],
+                            "completing_ticket": "#202"})
+        gh.tickets["#201"]["candidate_impact"]["independent"]["switch"] = "Separate switch control"
+        for row in parent["criteria"]:
+            if row["key"] == "switch-version-b":
+                row["journey_id"] = "switch"
+        self.write_json("parent.json", parent)
+        self.write_json("plan.json", self.plan_next(gh, "snapshot.json"))
+        scoped = verify("candidate", "h1", "base0")
+        self.assertEqual(scoped["verdict"], "PASS")
+        self.assertNotIn("switch-version-b", [row["key"] for row in scoped["criteria"]])
+        final = verify("final_base", "base1", "base1", "fixed-a")
+        self.assertEqual(final["verdict"], "FAIL")
+        self.assertEqual(final["omitted_criteria"], ["audit-log-records-download"])
+        switch = next(row for row in final["criteria"] if row["key"] == "switch-version-b")
+        self.assertEqual(switch["verdict"], "FAIL")
+
+        gh.tickets["#201"]["candidate_impact"]["kind"] = "shared"
+        self.write_json("plan.json", self.plan_next(gh, "snapshot.json"))
+        self.assertEqual(verify("candidate", "h1", "base0")["verdict"], "FAIL")
+
     def test_installed_tool_summary(self):
         for failed in ([], [3, 499]):
             cases = [dict(id=f"case-{i}", status="fail" if i in failed else "pass",

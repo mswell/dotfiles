@@ -170,7 +170,16 @@ A current `FAIL` goes to [Correct and reverify](#correct-and-reverify).
 For `PASS` or nonblocking `PASS+NOTES`, check CI for that same head: wait on pending checks, correct on confirmed failure, and proceed to auto-merge only on green.
 Pause on blocking notes, missing required evidence, or unknown CI status rather than treating them as retryable failures.
 
-When the open PR completes one or more parent-spec transversal journeys and candidate integration can be exercised, run `verify-spec` in `candidate` mode in a fresh isolated session for only those affected journeys without repeating all per-PR tests.
+Rebuild the complete journey inventory from the parent and assess the current diff against the current base before each dispatch.
+Set the open ticket's `candidate_impact`, for example `{"kind":"local","reason":"Report selector changed","independent":{"audit":"Audit reader uses separate storage"}}`.
+A local change requires a reason and an independent justification per exclusion.
+Always include journeys completed by this ticket and widen to every exercisable journey for a shared contract (`shared`) or uncertain impact (`unknown`).
+Mark unavailable journeys with `candidate_exercisable: false` and keep their final check pending.
+Legacy snapshots without an impact assessment still wait for a completing ticket before dispatch.
+Inspect `candidate_scope` and send the journey IDs, impact reasons and revision pair for independent evaluation in a fresh isolated `verify-spec` candidate session without repeating all per-PR tests.
+For candidate and final acceptance, credit each criterion only to journeys named in the same evidence record.
+Mark a journey as covered only when current isolated evidence accounts for every required criterion without omissions.
+Reconcile any disagreement about scope by widening coverage and rebuilding the plan.
 Record the candidate `verify-spec` verdict against the exact PR head and current base revision; any PR head change or base movement invalidates prior candidate evidence and requires revalidation.
 A confirmed `FAIL` attributable to the open PR routes through [Correct and reverify](#correct-and-reverify) using the existing two-attempt budget.
 Blocking uncertainty (`INCONCLUSIVE`, missing verifier isolation, blocking notes, or a failure not attributable to the open PR) pauses on the PR without spending an attempt.
@@ -260,6 +269,7 @@ Partial reflection leaves the delivery pause in effect.
 ## Complete the spec
 
 After every ticket is closed as completed with a confirmed merge to the intended base, finish the base sync and local cleanup.
+Rebuild the full parent inventory independently of all candidate scopes and ticket claims.
 When the spec defines transversal journeys, launch an isolated `verify-spec` session against the exact synced `final_base` revision before declaring acceptance.
 - Declare spec acceptance, report the delivered tickets, PR URLs, verdicts, and synced base revision, and automatically [reflect on the run](#reflect-on-the-run) only when valid isolated `verify-spec` evidence covers all parent spec criteria on that exact `final_base` revision (`PASS` or nonblocking `PASS+NOTES`).
 - If the target base moves before acceptance is recorded, treat prior `final_base` verdicts (and `final_base` pauses for an older base SHA) as invalidated and revalidate on the new exact base revision.
