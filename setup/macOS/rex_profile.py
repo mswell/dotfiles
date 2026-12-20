@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import os
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -62,7 +63,7 @@ def install(source, target, action):
         target.parent.mkdir(parents=True, exist_ok=True)
         state.mkdir(mode=0o700)
         if target.exists():
-            os.link(target, original)
+            shutil.copy2(target, original)
     flag = "restore" if original.exists() else "remove"
     atomic_write(marker, f"{flag} {sha256(profile).hexdigest()}\n".encode())
     atomic_write(target, profile)
