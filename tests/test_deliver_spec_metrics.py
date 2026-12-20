@@ -28,6 +28,49 @@ def snapshot_tree(root_dir):
 
 
 class DeliverSpecMetricsTest(unittest.TestCase):
+    def test_first_detection_survives_reordered_replay(self):
+        entries = [dict(id=str(i), stage=stage, revision="a" + str(i))
+                   for i, stage in enumerate(["delivery_review", "verification", "spec_verification"])]
+        defect = dict(id="D1", journey_id="resume", impact="high", kind="confirmed_defect")
+        samples = {str(i): [dict(defect, sequence=i, revision=e["revision"], evidence=f"case-{i}")]
+                   for i, e in enumerate(entries)}
+        for events in (entries, entries[::-1] + [dict(entries[0], id="retry")]):
+            path = self.write_case(dict(spec="#1", entries=events, local_findings=dict(samples, retry=samples["0"])))
+            result = json.loads(self.run_summarizer(path).stdout)["finding_attribution"]
+            self.assertEqual(result["first_detections"], {"delivery_review": 1})
+            row, = result["confirmed_defects"]
+            self.assertEqual(row["id"], "D1")
+            self.assertEqual([(e["stage"], e["impact"], e["journey_id"], e["revision"], e["evidence"])
+                              for e in row["observations"]],
+                             [(e["stage"], "high", "resume", e["revision"], f"case-{i}")
+                              for i, e in enumerate(entries)])
+            self.assertIn("D1 first detected by delivery_review", self.run_summarizer(path, False).stdout)
+
+    def test_findings_require_explicit_evidence_and_distinct_dispositions(self):
+        event = dict(id="v", stage="verification", head="a1")
+        item = dict(id="D1", sequence=1, revision="a1", journey_id="resume", impact="high",
+                    kind="hypothesis", evidence="example")
+        confirmation = dict(item, sequence=2, kind="confirmed_defect")
+        samples = [item, confirmation, dict(item, id="D2"), dict(item, id="D3", kind="false_alarm"),
+                   dict(item, id="D4", kind="coverage_gap"), dict(confirmation, id="D5", evidence=""),
+                   dict(confirmation, id="D6", revision="stale"), dict(confirmation, id="D7", evidence="sk-secret"),
+                   dict(confirmation, id="D8"), dict(confirmation, id="D8", impact="low")]
+        window = dict(id="fw", window_status="complete", journey_id="resume", revision="a1",
+                      window_start="2026-01-01", window_end="2026-01-10", regressions=[dict(id="R", evidence="test")])
+        path = self.write_case(dict(spec="#1", entries=[event], local_findings={"v": samples * 2},
+                                    follow_ups=[window, dict(window, id="other", window_status="partial",
+                                                            revision="a2", regressions=[dict(id="P", evidence="test")])]))
+        report = json.loads(self.run_summarizer(path).stdout)
+        self.assertNotIn("sk-secret", json.dumps(report))
+        result = report["finding_attribution"]
+        self.assertEqual(result["first_detections"], {"verification": 1})
+        self.assertEqual([x["kind"] for x in result["confirmed_defects"][0]["observations"]],
+                         ["hypothesis", "confirmed_defect"])
+        for category, identity in [("hypotheses", "D2"), ("false_alarms", "D3"), ("coverage_gaps", "D4")]:
+            self.assertEqual([x["id"] for x in result[category]], [identity])
+        self.assertEqual(result["insufficient_evidence"], ["D5", "D6", "D7", "D8"])
+        self.assertEqual(result["linked_completed_regressions"], ["R"])
+
     def test_correction_execution_requires_evidence_and_counts_once(self):
         reservation = dict(id="r", stage="correction_reservation", ticket="#1", attempt=1,
                            revision="a", executed=True, resulting_head="b")
