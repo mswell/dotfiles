@@ -57,7 +57,6 @@ export EDITOR='vim'
 zsh_setup_go_path
 
 [ -f "$HOME/Tools/gf/gf-completion.zsh" ] && source "$HOME/Tools/gf/gf-completion.zsh"
-bindkey -s ^f "tmux-sessionizer\n"
 
 zinit cdreplay -q
 
@@ -72,6 +71,19 @@ trap 'reload_theme' USR1
 
 # Keybindings
 bindkey -e
+if [[ -n ${REX_BLOCK:-} && -z ${TMUX:-} ]]; then
+    # The Rex profile handles Ctrl+f in the app. If it reaches ZLE, the
+    # binding is unavailable. Never start tmux or act on a different client.
+    _rex_sessionizer_unavailable() {
+        zle -I
+        print -u2 'Check the Rex profile and reload it with Ctrl+a r.'
+        zle reset-prompt
+    }
+    zle -N _rex_sessionizer_unavailable
+    bindkey '^f' _rex_sessionizer_unavailable
+else
+    bindkey -s '^f' "tmux-sessionizer\n"
+fi
 bindkey '^p' history-search-backward
 bindkey '^n' history-search-forward
 bindkey '^[w' kill-region

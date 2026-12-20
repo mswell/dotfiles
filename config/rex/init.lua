@@ -143,3 +143,22 @@ end
 
 rex.action{name = "sessionizer", title = "Buscar projetos e sessões", run = sessionizer}
 rex.bind(prefix .. "f", "sessionizer")
+
+-- A CLI action cannot switch the invoking app without Remote Control.
+-- Handle the key on that app and pass it straight through to other programs.
+local function zsh_sessionizer(ctx)
+  local terminal = "com.superlogical.terminal"
+  if not ctx.server then
+    local ok, process = pcall(rex.block.call, terminal, "process", {})
+    if ok and process and process.foreground and process.foreground.name == "zsh" then
+      local mode = rex.block.call(terminal, "input_mode", {})
+      if mode and mode.canonical == false and mode.echo == false then
+        return sessionizer(ctx)
+      end
+    end
+  end
+  rex.client.queue("pane.send_key", {key = "ctrl+f"})
+end
+
+rex.action{name = "zsh_sessionizer", title = "Buscar no Zsh", run = zsh_sessionizer}
+rex.bind("ctrl+f", "zsh_sessionizer")
