@@ -32,7 +32,9 @@ Inside nested tmux, Zsh keeps the tmux picker.
 Keep the generated name to reuse a session even after changing directories.
 Wait for the prompt and check `pwd -P` before opening agents.
 Rex may still lack the working directory during startup.
-Place `pi` and `codex` in `~/.local/bin` or on the server PATH and select the new tab by name if focus stays in the original pane.
+Place `pi` and `codex` in `~/.local/bin` or on the server PATH.
+A, P and C keep focus in the original pane.
+Select the new tab by name to use the agent.
 
 ## Reproducing the checks
 
@@ -48,6 +50,9 @@ nvim --clean -i NONE -n -l tests/test_rex_nvim.lua
 ```
 
 `Migration.test_migration` installed into a temporary HOME, selected an external Git worktree with a space and opened a Pi stub in the directory confirmed by the shell.
+Immediately after launch, the test checked the active tab and original pane on the server without resetting focus.
+With the profile from `bb9d267`, the active tab changed and the check failed.
+With the [fix from PR #136](https://github.com/mswell/dotfiles/pull/136), all 16 Rex Python tests passed with no skips.
 It used a disposable local server and simulated client prompts and selection.
 Using the same profile, it checked Day and Night background codes emitted by Zsh with a no-op pkill, started a private tmux server, rolled back Lua and read `back-in-tmux` with the personal prefix preserved.
 Other tests cover conflicts, restoration, duplicate names, cancellation, missing agents, focus, bindings and stubbed lookups.
@@ -63,7 +68,9 @@ The graphical check for #123 started directly in the worktree via `rex new`.
 - With a raw input reader displaying a test HTTP URL, “ação” and “café” on separate lines, press `Ctrl+a Esc` and `k k v j l l h l l y`.
   The clipboard contained the last two lines and `Ctrl+a p` delivered both with accents intact.
   Repeating the prefix sent byte 01.
-- `Ctrl+a A` started the stub in the worktree and left focus in the original pane.
+- `Ctrl+a A` started the stub in the worktree and kept the original pane visible on the Mac.
+  In the graphical check for PR #136, `Ctrl+a u` offered only the original URL immediately after each of A, P and C.
+  After selecting Codex, the picker offered only the Codex URL.
   With multiple sessions, `Ctrl+a 2` selected the second global tab in another session.
   tmux numbers windows per session and resizes by five cells.
 - `Ctrl+a u` passed only the selected URL to the stub.

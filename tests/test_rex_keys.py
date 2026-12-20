@@ -241,10 +241,11 @@ class Migration(ProjectPicker, RexCase):
         run(*git, "worktree", "add", "--quiet", "--detach", tree)
         session = self.choose("tree", tree)["selected"]
 
-        def windows():
-            return json.loads(self.rx("session", "inspect", session, "--json"))["windows"]
+        def inspect():
+            return json.loads(self.rx("session", "inspect", session, "--json"))
 
-        source = windows()[0]["focused_block_id"]
+        origin, = inspect()["windows"]
+        source = origin["focused_block_id"]
         target = ["-s", session, "-b", source]
         marker = self.home / "ready"
         self.rx("send", *target, f"pwd -P > {marker}")
@@ -260,7 +261,11 @@ class Migration(ProjectPicker, RexCase):
         stub.chmod(0o700)
         action, _ = self.bindings[None, "ctrl+a>shift+a"]
         self.rx("do", *target, action)
-        origin, agent = windows()
+        state = inspect()
+        self.assertEqual(state["active_window_id"], origin["window_id"])
+        current, agent = state["windows"]
+        self.assertEqual(current["window_id"], origin["window_id"])
+        self.assertEqual(current["focused_block_id"], source)
         block = agent["focused_block_id"]
         for _ in range(100):
             output = self.rx("capture", "-s", session, "-b", block, "--trim", "--unwrap")
@@ -277,9 +282,8 @@ class Migration(ProjectPicker, RexCase):
         before = process()
         self.assertEqual(before["cwd"], str(tree))
         self.assertEqual(before["pid"], int(output.split()[1]))
-        self.rx("focus", "-s", session, origin["window_id"])
         self.assertEqual(self.choose("tree", tree)["selected"], session)
-        self.assertEqual([w["window_id"] for w in windows()], [origin["window_id"], agent["window_id"]])
+        self.assertEqual([w["window_id"] for w in inspect()["windows"]], [origin["window_id"], agent["window_id"]])
         after = process()
         self.assertEqual(after["pid"], before["pid"])
         self.assertEqual(after["cwd"], before["cwd"])

@@ -32,7 +32,9 @@ No tmux aninhado, o Zsh mantém o seletor do tmux.
 Preserve o nome gerado para retomar a mesma sessão mesmo depois de mudar de pasta.
 Aguarde o prompt e confira `pwd -P` antes de abrir agentes.
 O Rex pode ainda desconhecer a pasta durante a inicialização.
-Disponibilize `pi` e `codex` em `~/.local/bin` ou no PATH do servidor e selecione a nova aba pelo nome se o foco permanecer na origem.
+Disponibilize `pi` e `codex` em `~/.local/bin` ou no PATH do servidor.
+Os atalhos A, P e C mantêm o foco na origem.
+Selecione a nova aba pelo nome para usar o agente.
 
 ## Ensaio reproduzível
 
@@ -48,6 +50,9 @@ nvim --clean -i NONE -n -l tests/test_rex_nvim.lua
 ```
 
 `Migration.test_migration` instalou em HOME temporário, selecionou uma worktree Git externa com espaço e abriu um Pi simulado no caminho confirmado pelo shell.
+Logo após a abertura, o teste conferiu a aba ativa e o painel de origem no servidor sem reposicionar o foco.
+Com o perfil de `bb9d267`, a aba ativa mudou e a verificação falhou.
+Com a [correção do PR #136](https://github.com/mswell/dotfiles/pull/136), os 16 testes Python do Rex passaram sem exceções ou casos ignorados.
 O servidor era local e descartável, com diálogos e seleção do cliente simulados.
 No mesmo perfil, o teste conferiu os códigos de fundo Day e Night emitidos pelo Zsh com pkill inerte, iniciou tmux privado, reverteu o Lua e leu `back-in-tmux` com o prefixo pessoal preservado.
 Os demais testes cobrem conflitos, restauração do original, homônimos, cancelamento, agente ausente, foco, atalhos e consultas com substitutos.
@@ -63,7 +68,9 @@ A prova gráfica da #123 abriu a sessão diretamente na worktree com `rex new`.
 - Com um leitor em modo raw exibindo uma URL HTTP de teste, “ação” e “café” em linhas separadas, use `Ctrl+a Esc` e `k k v j l l h l l y`.
   A área de transferência continha as duas últimas linhas e `Ctrl+a p` entregou ambas com acentos.
   O prefixo duplicado enviou o byte 01.
-- `Ctrl+a A` abriu o substituto na worktree e manteve o foco na origem.
+- `Ctrl+a A` abriu o substituto na worktree e manteve a origem visível no Mac.
+  Na verificação gráfica do PR #136, logo após A, P e C, `Ctrl+a u` ofereceu apenas a URL da origem.
+  Após selecionar Codex, o seletor ofereceu apenas a URL do Codex.
   Com várias sessões, `Ctrl+a 2` selecionou a segunda aba global, em outra sessão.
   O tmux numera janelas por sessão e redimensiona em cinco células.
 - `Ctrl+a u` passou só a URL escolhida ao substituto.
