@@ -87,7 +87,7 @@ rex.ui.input = function() return rex.args.query, "cancelled" end
         url = "https://example.test/O'Reilly/a(b)?x=1&y=$HOME#section,"
         history = ("ftp://bad https:///bad http://first.test URL=" + url +
                    " 'http://quoted.test' `http://code.test` " +
-                   '"https://example.test/a)"\n' + "line\n" * 100)
+                   '"https://example.test/a)" [site](https://example.test).\n' + "line\n" * 100)
         self.rx("send", *self.target, "--", history)
         for _ in range(80):
             if "line" in self.rx("capture", *self.target, "--trim"):
@@ -99,7 +99,7 @@ rex.ui.input = function() return rex.args.query, "cancelled" end
         self.assertFalse(args.exists())
         self.launch("u", choice=url)
         self.assertEqual(args.read_text().splitlines(), [url])
-        for link in ["http://quoted.test", "http://code.test", "https://example.test/a)"]:
+        for link in ["http://quoted.test", "http://code.test", "https://example.test/a)", "https://example.test"]:
             self.launch("u", choice=link)
             self.assertEqual(args.read_text().splitlines(), [link])
         self.stub("open", "exit 1")

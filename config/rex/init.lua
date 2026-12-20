@@ -277,8 +277,10 @@ for match in re.finditer(r"""(?i)(?:^|[\s<("'\[=`])(https?://[^\s<>"`]+)""", sys
     if match[0].startswith("'") and url.endswith("'"):
         url = url[:-1]
     for left, right in ("()", "[]"):
-        if match[0].startswith(left) and url.endswith(right) and url.count(right) > url.count(left):
-            url = url[:-1]
+        if match[0].startswith(left):
+            enclosed = url.rstrip(".,;:!?")
+            if enclosed.endswith(right) and enclosed.count(right) > enclosed.count(left):
+                url = enclosed[:-1]
     try:
         parts = urlsplit(url)
         if parts.hostname and parts.port != 0 and "\\" not in url and url.isprintable():
