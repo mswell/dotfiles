@@ -362,6 +362,9 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         case["comments"].append(dict(case["comments"][0], id="retry"))
         _, resumed = replay({"local_usage": {"retry": sample}})
         self.assertEqual(resumed, usage)
+        case["comments"].append(dict(case["comments"][1], id="another", evidence="new evidence"))
+        _, separate = replay({"local_usage": {"c-verify-b1": sample, "another": dict(sample, input_tokens=200)}})
+        self.assertEqual([row["input_tokens"] for row in separate["rows"]], [None, 100, 200])
         for private in ("transcript.jsonl", "12345678-1111-1111-1111-123456789abc"):
             _, filtered = replay({"local_usage": {"123": dict(sample, model=private)}})
             self.assertNotIn(private, json.dumps(filtered))
