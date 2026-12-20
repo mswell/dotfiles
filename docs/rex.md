@@ -57,6 +57,35 @@ O servidor era local e descartável, com diálogos e seleção do cliente simula
 No mesmo perfil, o teste conferiu os códigos de fundo Day e Night emitidos pelo Zsh com pkill inerte, iniciou tmux privado, reverteu o Lua e leu `back-in-tmux` com o prefixo pessoal preservado.
 Os demais testes cobrem conflitos, restauração do original, homônimos, cancelamento, agente ausente, foco, atalhos e consultas com substitutos.
 
+## Verificação guiada do foco
+
+Use uma conta descartável no Mac, com o Rex aberto, FZF instalado e sem perfil existente.
+Execute da raiz em outro terminal visível ao lado do Rex.
+A recarga altera todas as sessões dessa conta.
+O script cria substitutos locais para Pi, Codex, curl e open, sem habilitar controle remoto.
+O exemplo cria um link temporário e só o remove se ainda apontar para o perfil de teste.
+
+```sh
+(
+  set -e
+  fixture=$(python3 tests/verify_rex_focus.py)
+  profile="$HOME/.config/rex/init.lua"
+  mkdir -p "$HOME/.config/rex"
+  test ! -e "$profile" && test ! -L "$profile" || exit 1
+  ln -s "$fixture/init.lua" "$profile"
+  trap 'if [ "$(readlink "$profile")" = "$fixture/init.lua" ]; then unlink "$profile" && rex config reload; fi' EXIT
+  python3 tests/verify_rex_focus.py "$fixture"
+)
+```
+
+Selecione a aba `from…` indicada, pressione Ctrl+f, busque o nome `to…` exibido e confirme duas vezes.
+Siga os passos impressos sem clicar ou corrigir o foco até a seleção explícita de Codex.
+Digite 1 e Enter no destino, consulte golang/map, espere RESULT, pressione Enter para fechar e digite 2 e Enter.
+Após cada abertura com A, P e C, use Ctrl+a u e confirme a única URL da origem.
+Somente ao selecionar Codex a URL deve ser a dele.
+O verificador compara os eventos na ordem, falha após 120 segundos sem avanço e encerra as duas sessões que criou.
+O ensaio gráfico requer digitação no cliente e fica fora da suíte automática, que testa o verificador com sequências válidas e incorretas.
+
 ## O que conferir no cliente
 
 Use uma conta descartável com o mesmo perfil.

@@ -57,6 +57,35 @@ It used a disposable local server and simulated client prompts and selection.
 Using the same profile, it checked Day and Night background codes emitted by Zsh with a no-op pkill, started a private tmux server, rolled back Lua and read `back-in-tmux` with the personal prefix preserved.
 Other tests cover conflicts, restoration, duplicate names, cancellation, missing agents, focus, bindings and stubbed lookups.
 
+## Guided focus check
+
+Use a disposable Mac account with Rex running, FZF installed and no existing profile.
+Run from the repository root in another terminal visible alongside Rex.
+Reloading affects all sessions in that account.
+The script creates local stand-ins for Pi, Codex, curl and open without enabling Remote Control.
+The example creates a temporary symlink and removes it only if it still points to the test profile.
+
+```sh
+(
+  set -e
+  fixture=$(python3 tests/verify_rex_focus.py)
+  profile="$HOME/.config/rex/init.lua"
+  mkdir -p "$HOME/.config/rex"
+  test ! -e "$profile" && test ! -L "$profile" || exit 1
+  ln -s "$fixture/init.lua" "$profile"
+  trap 'if [ "$(readlink "$profile")" = "$fixture/init.lua" ]; then unlink "$profile" && rex config reload; fi' EXIT
+  python3 tests/verify_rex_focus.py "$fixture"
+)
+```
+
+Select the indicated `from…` tab, press Ctrl+f, search for the displayed `to…` name and confirm twice.
+Follow the printed steps without clicking or correcting focus until explicitly selecting Codex.
+Type 1 and Enter at the destination, look up golang/map, wait for RESULT, press Enter to close and type 2 and Enter.
+After each launch with A, P and C, use Ctrl+a u and confirm the single origin URL.
+Only selecting Codex should switch to its URL.
+The verifier compares events in order, fails after 120 seconds without progress and closes the two sessions it created.
+The graphical check requires typing in the client and runs separately from the automated suite, which tests the verifier with valid and invalid sequences.
+
 ## Client checks
 
 Use a disposable account with the same profile.
