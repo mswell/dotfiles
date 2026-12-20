@@ -31,9 +31,9 @@ check() {
 
 stub tmux-sessionizer
 stub rex
-check '' block:123 'rex --autostart=false do -s block:123 -b block:123 sessionizer'
+check '' block:123 '' 'Rex profile'
 check tmux:123 block:123 tmux-sessionizer
 check tmux:123 '' tmux-sessionizer
 check '' '' tmux-sessionizer
 rm "$tmp/.local/bin/rex"
-check '' block:123 '' 'Rex CLI'
+check '' block:123 '' 'Rex profile'

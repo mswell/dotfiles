@@ -72,17 +72,15 @@ trap 'reload_theme' USR1
 # Keybindings
 bindkey -e
 if [[ -n ${REX_BLOCK:-} && -z ${TMUX:-} ]]; then
-    _rex_sessionizer() {
+    # The Rex profile handles Ctrl+f in the app. If it reaches ZLE, the
+    # binding is unavailable. Never start tmux or act on a different client.
+    _rex_sessionizer_unavailable() {
         zle -I
-        if (( $+commands[rex] )); then
-            command rex --autostart=false do -s "$REX_BLOCK" -b "$REX_BLOCK" sessionizer
-        else
-            print -u2 'Rex CLI unavailable. Use Ctrl+a f in the Rex profile.'
-        fi
+        print -u2 'Check the Rex profile and reload it with Ctrl+a r.'
         zle reset-prompt
     }
-    zle -N _rex_sessionizer
-    bindkey '^f' _rex_sessionizer
+    zle -N _rex_sessionizer_unavailable
+    bindkey '^f' _rex_sessionizer_unavailable
 else
     bindkey -s '^f' "tmux-sessionizer\n"
 fi

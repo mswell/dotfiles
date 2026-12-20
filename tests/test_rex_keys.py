@@ -151,6 +151,38 @@ return result
         with self.subTest(sequence=sequence, mode=mode):
             self.assertEqual(self.bindings.get((mode, sequence)), (action, args))
 
+    def test_ctrl_f(self):
+        self.assertEqual(self.bindings.get((None, "ctrl+f")), ("zsh_sessionizer", {}))
+        script = """
+local run
+rex.action = function(a) if a.name == "zsh_sessionizer" then run = a.run end end
+""" + self.profile.read_text() + """
+local actions = {}
+rex.ui.input = function() table.insert(actions, "search"); return nil, "cancelled" end
+rex.client.queue = function(name, args)
+  assert(name == "pane.send_key" and args.key == "ctrl+f")
+  table.insert(actions, "forward")
+end
+rex.block.call = function(_, method)
+  if method == "process" then return {foreground = {name = rex.args.program}} end
+  assert(method == "input_mode")
+  return {canonical = rex.args.canonical, echo = false}
+end
+run({client_id = "client:test", server = rex.args.server})
+return actions
+"""
+        for program, canonical, server, expected in [
+            ("zsh", False, None, "search"), ("zsh", True, None, "forward"),
+            ("zsh", False, "remote", "forward"), ("tmux", False, None, "forward"),
+            ("vim", False, None, "forward"), ("cat", True, None, "forward"),
+        ]:
+            args = dict(program=program, canonical=canonical)
+            if server:
+                args["server"] = server
+            with self.subTest(args=args):
+                self.assertEqual(json.loads(self.rx("do", "-", "--args", json.dumps(args),
+                                                    script=script)), [expected])
+
     def test_shortcuts(self):
         self.check("ctrl+a", "pane.send_key", key="ctrl+a")
         self.check("r", "client.config.reload")
