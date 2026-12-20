@@ -263,6 +263,10 @@ return actions
                 self.assertEqual(json.loads(self.rx("do", "-", "--args", json.dumps(args),
                                                     script=script)), [expected])
 
+    def test_copy_mode(self):
+        self.check("esc", "pane.copy_mode.enter")
+        self.check("p", "pane.paste")
+
     def test_shortcuts(self):
         self.check("ctrl+a", "pane.send_key", key="ctrl+a")
         self.check("r", "client.config.reload")

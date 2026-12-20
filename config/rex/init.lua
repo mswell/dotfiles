@@ -2,6 +2,10 @@ local prefix = "ctrl+a>"
 rex.bind(prefix .. "ctrl+a", "pane.send_key", { key = "ctrl+a" })
 rex.bind(prefix .. "r", "client.config.reload")
 
+-- Leave Vim motions and selection to the native copy mode.
+rex.bind(prefix .. "escape", "pane.copy_mode.enter")
+rex.bind(prefix .. "p", "pane.paste")
+
 -- Rex matches the unshifted key for |.
 rex.bind(prefix .. "shift+\\", "pane.split", { direction = "right" })
 rex.bind(prefix .. "-", "pane.split", { direction = "down" })
