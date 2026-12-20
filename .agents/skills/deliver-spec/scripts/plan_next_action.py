@@ -1898,6 +1898,14 @@ def plan_next_action(snapshot):
             unlock_condition=f"Confirm required CI checks for {pr_id}@{pr_head} before merging.",
         )
 
+    if not funded:
+        return build_decision(
+            snapshot, "pause", "insufficient_budget", ticket=tid, pr=pr_id, head=pr_head,
+            attempts_used=rec["attempts_used"],
+            evidence=[f"Insufficient budget for required controls on {pr_id}@{pr_head}"],
+            unlock_condition="Confirm sufficient budget and recheck all merge gates.",
+        )
+
     if harness.get("deferred_merge_bound_to_head", True) is False:
         return build_decision(
             snapshot,
@@ -1911,14 +1919,6 @@ def plan_next_action(snapshot):
                 f"Repository deferred merge cannot guarantee staying bound to verified head {pr_id}@{pr_head}"
             ],
             unlock_condition=f"Review and merge {pr_id}@{pr_head} manually or enable head-bound merge.",
-        )
-
-    if not funded:
-        return build_decision(
-            snapshot, "pause", "insufficient_budget", ticket=tid, pr=pr_id, head=pr_head,
-            attempts_used=rec["attempts_used"],
-            evidence=[f"Insufficient budget for required controls on {pr_id}@{pr_head}"],
-            unlock_condition="Confirm sufficient budget and recheck all merge gates.",
         )
 
     return build_decision(

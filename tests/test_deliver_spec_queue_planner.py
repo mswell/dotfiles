@@ -1296,8 +1296,10 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
         pr = snap["tickets"][1]["linked_prs"][0]
         pr.update(head="b1", ci={"head": "b1", "status": "green"})
         snap["harness"]["budget_sufficient"] = False
-        for pending, expected in [(True, "cancel_pending_merge"), (False, "pause")]:
-            with self.subTest(pending=pending):
+        for pending, bound, expected in [(True, True, "cancel_pending_merge"), (False, True, "pause"),
+                                         (False, False, "pause")]:
+            with self.subTest(pending=pending, bound=bound):
+                snap["harness"]["deferred_merge_bound_to_head"] = bound
                 pr["merge_request"]["pending"] = pending
                 out = json.loads(self.run_planner(self.write_snapshot(snap)).stdout)
                 self.assertEqual(out["action"], expected)
