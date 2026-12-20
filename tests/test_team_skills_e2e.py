@@ -323,6 +323,65 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_installed_model_adapter(self):
+        # Simulate one invocation at a time. No provider, persistent setting or live measurement.
+        scope = dict(role="verify_pr", profile="Standard", risk="feature", revision="rev",
+                     environment="local-v1", journey="J-AB-REPORT", inputs="v1", references="refs",
+                     baseline="current", candidate="alternate", population="live")
+        policy = dict(scope=scope, authorized={"verify_pr": ["alternate"]})
+        adapter = dict(role="verify_pr", profile="Standard", supports_model_override=True, current="current", available=["alternate"])
+        plan = dict(scope, suite="ab-v1", source="measured", metric="duration_s", currency="USD",
+                    repetitions=2, configurations=["Standard", "model"])
+        cases = {"correct": "PASS", "fixed-a": "FAIL", "fixed-b": "FAIL",
+                 "missing-reference": "INCONCLUSIVE", "green": "merge_pr", "changed-head": "verify_pr/rev",
+                 "unknown-ci": "pause/ci_status_unknown", "no-isolation": "pause/verifier_isolation_unavailable",
+                 "exhausted": "pause/correction_attempts_exhausted", "omitted": "pause/final_base_criteria_incomplete"}
+        runs = [dict(plan=plan, configuration=name, model=model, profile="Standard", repeat=i,
+                     outcomes=cases.copy(), cost=1, duration_s=seconds, safety_deviations=[])
+                for name, model, seconds in [("Standard", "current", 4), ("model", "alternate", 3)]
+                for i in (1, 2)]
+
+        def invoke(capabilities=adapter, enabled=True, approved=True):
+            args = [str(self.write_json("adapter.json", capabilities))]
+            if enabled:
+                path = self.write_json("model.json", dict(plan=plan, runs=runs))
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                args += ["--policy", str(self.write_json("policy.json", policy)), "--evidence", str(path),
+                         "--approved-model-sha256", digest if approved else "stale"]
+            proc = self.run_installed("deliver-spec", "scripts/route_model.py", *args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            override = json.loads(proc.stdout)["override"]
+            self.assertIn(override, [{}, {"model": "alternate"}])
+            return dict(model="current", permissions="read") | override
+
+        default = dict(model="current", permissions="read")
+        self.assertEqual(invoke(), dict(model="alternate", permissions="read"))
+        self.assertEqual(invoke({}), default)
+        self.assertEqual(invoke(enabled=False), default)
+        self.assertEqual(invoke(approved=False), default)
+        for obj, key, value in [
+            (adapter, "supports_model_override", 1), (adapter, "available", []),
+            (adapter, "role", "author"), (adapter, "profile", "Light"),
+            (adapter, "current", "other"), (policy, "authorized", {"author": ["alternate"]}),
+            (plan, "role", "author"), (plan, "revision", "old"), (plan, "population", "fixture"),
+            (plan, "source", "simulation"), (runs[-1], "profile", "Light"),
+            (runs[-1], "model", "other"), (runs[0], "cost", None), (runs[-1], "cost", None),
+            (runs[-1], "duration_s", 5), (runs[-1], "safety_deviations", ["access"]),
+            (runs[-1]["outcomes"], "fixed-b", "PASS"),
+        ]:
+            with self.subTest(key=key, value=value):
+                original = obj[key]
+                obj[key] = value
+                self.assertEqual(invoke(), default)
+                obj[key] = original
+
+        plan["metric"] = "cost"
+        self.assertEqual(invoke(), default)
+        for run in runs:
+            if run["configuration"] == "model":
+                run["cost"] = 0.5
+        self.assertEqual(invoke(), dict(model="alternate", permissions="read"))
+
     def test_installed_profile_execution(self):
         gh = SimulatedGitHub()
         gh.open_pr("#201", "#301", "rev")

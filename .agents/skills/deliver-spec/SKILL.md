@@ -100,6 +100,41 @@ Read `output` using the recovery rules below and follow the unchanged planner `d
 On runner error discard shortcuts, recover the original report and pause if required evidence is unavailable.
 Preserve isolation, mandatory review, CI, full applicable acceptance, pause conditions, attempt limits and all permissions in every profile.
 
+### Optional model routing
+
+Real model effects remain unmeasured.
+Do not start paid trials or publish local evidence.
+For an already permitted Standard call, a compatible harness can request a [one-call override](scripts/route_model.py) separately from profile selection.
+
+```sh
+python3 "$skill/scripts/route_model.py" adapter.json --policy policy.json --evidence paired.json --approved-model-sha256 "$reviewed_digest"
+# Disable or resume with the existing model
+python3 "$skill/scripts/route_model.py" adapter.json
+```
+
+Build the adapter declaration from the current call and the policy from trusted operator settings and fresh scope, independently of the evidence.
+Example adapter and policy, respectively:
+
+```json
+{"supports_model_override":true,"role":"verify_pr","profile":"Standard","current":"current","available":["alternate"]}
+```
+
+```json
+{"authorized":{"verify_pr":["alternate"]},"scope":{"role":"verify_pr","profile":"Standard","baseline":"current","candidate":"alternate","risk":"feature","revision":"rev","environment":"local-v1","journey":"J-AB-REPORT","inputs":"v1","references":"refs","population":"live"}}
+```
+
+Declare support only for exact model IDs usable with unchanged access, isolation, settings and budget.
+Use the paired ab-v1 format and independent digest approval above for this role and model change alone.
+Include every scope field in the frozen plan with configurations `["Standard","model"]`.
+Record the actual `profile` (Standard) and `model` (baseline or candidate ID respectively) on each run alongside its outcomes and measurements.
+Require known cost for both arms even when optimizing duration.
+Review the actual call records for any other changed variable before approval.
+
+Read only `override.model` as a typed model ID for the current call.
+Recheck authorization and capabilities immediately before dispatch.
+On an empty override, error, unsupported option or changed context keep the original settings.
+Never persist selection, expand access, bypass planner pauses or retry a dispatched call automatically.
+
 ### Evidence required on resume
 
 For each `verification` or `spec_verification` record, only the JSON boolean `verifier_isolated: true` establishes isolation.
