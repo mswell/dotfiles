@@ -28,7 +28,7 @@ rex.ui.pick = function(opts)
   end
   return nil, "cancelled"
 end
-rex.ui.input = function() return rex.args.query, "cancelled" end
+
 """
         return subprocess.check_output(
             self.cli + ["do", *self.target, "-", "--action", action, "--args", json.dumps(args)],
@@ -61,26 +61,47 @@ rex.ui.input = function() return rex.args.query, "cancelled" end
         path.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/args"\n' + response)
         path.chmod(0o700)
 
+    def wait_screen(self, expected):
+        block = self.focus()
+        self.assertNotEqual(block, self.block)
+        for _ in range(100):
+            screen = self.rx("capture", "-s", self.session, "-b", block, "--trim", "--unwrap")
+            if expected in screen:
+                return
+            time.sleep(.03)
+        self.fail(screen)
+
     def test_cht(self):
         for choice, route, response, expected in [
-            ("python", "python/", "echo synthetic", "synthetic"),
+            ("", "golang/", "echo synthetic", "synthetic"),
             ("git", "git~", "exit 22", "Falha"),
         ]:
             self.stub("curl", response)
-            self.launch("i", choice=choice, query="a &/$(touch surprise)")
-            block = self.focus()
-            for _ in range(80):
-                screen = self.rx("capture", "-s", self.session, "-b", block, "--trim", "--unwrap")
-                if expected in screen:
-                    break
-                time.sleep(.03)
-            self.assertIn(expected, screen)
+            self.launch("i")
+            self.wait_screen("golang")
+            target = ["-s", self.session, "-b", self.focus()]
+            if choice:
+                self.rx("send", *target, choice)
+            self.rx("send-key", *target, "enter")
+            self.wait_screen("Consulta")
+            self.rx("send", *target, "a &/$(touch surprise)")
+            self.rx("send-key", *target, "enter")
+            self.wait_screen(expected)
             self.assertIn("https://cht.sh/" + route + "a%20%26%2F%24%28touch%20surprise%29",
                           (self.home / "args").read_text().splitlines())
+            self.rx("send", *target, "z")
             self.dismiss("enter")
-        self.launch("i", choice="git")
-        self.assertEqual(self.focus(), self.block)
         self.assertFalse(list(self.home.rglob("surprise")))
+
+    def test_cht_cancel(self):
+        for query in (False, True):
+            self.launch("i")
+            self.wait_screen("golang")
+            if query:
+                self.rx("send-key", "-s", self.session, "-b", self.focus(), "enter")
+                self.wait_screen("Consulta")
+            self.dismiss("escape")
+        self.assertFalse((self.home / "args").exists())
 
     def test_links(self):
         self.stub("open", "exit 0")

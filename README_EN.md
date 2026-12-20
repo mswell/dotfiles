@@ -67,7 +67,7 @@ It also includes Zoxide history and Git worktrees of discovered repositories whe
 Keep the generated name with its path identifier to resume the session after changing directories.
 
 Press `Ctrl+a Space` to open a floating terminal and use `exit` to return to the pane.
-With `Ctrl+a i`, choose a language or command and type the query to send to cht.sh.
+With `Ctrl+a i`, use FZF to choose a language or command and type the query to send to cht.sh.
 Press Enter after the response to close it.
 Use `Ctrl+a u` to choose from up to 2,000 HTTP or HTTPS links in the pane history and open the selection in your default browser.
 Esc cancels the pickers.

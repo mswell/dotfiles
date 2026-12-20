@@ -231,11 +231,40 @@ local function prompt(value, reason, detail)
   return value
 end
 
+-- Keep the whole interaction in the layer. Closing a native prompt in
+-- Rex 1.0.1 can restore keyboard focus to the source after the layer opens.
 local lookup = [=[
-import subprocess, sys
+import os, subprocess, sys
 from urllib.parse import quote
 
-curl, topic, query = sys.argv[1:]
+languages = """golang solidity vlang v nodejs javascript tmux typescript zsh cpp c lua
+    rust python bash php haskell ArnoldC css html gdb""".split()
+commands = """find man tldr sed awk tr cp ls grep xargs rg ps mv kill lsof less head tail
+    tar rm rename jq cat ssh cargo git git-worktree git-status git-commit git-rebase docker
+    docker-compose stow chmod chown make""".split()
+topics = [word + "  Linguagem" for word in languages] + [word + "  Comando" for word in commands]
+
+os.environ["PATH"] += ":/opt/homebrew/bin:/usr/local/bin"
+for var in ("FZF_DEFAULT_OPTS", "FZF_DEFAULT_OPTS_FILE"):
+    os.environ.pop(var, None)
+
+def ask(title, choices, *options):
+    try:
+        result = subprocess.run(["fzf", "--prompt", title + "> ", *options],
+                                input=choices, stdout=subprocess.PIPE, text=True)
+    except OSError:
+        input("Instale o FZF e confira o PATH do Rex. Enter para fechar")
+        sys.exit()
+    if result.returncode != 0:
+        if result.returncode != 130:
+            input("Falha no FZF. Enter para fechar")
+        sys.exit()
+    return result.stdout.rstrip("\n")
+
+word = ask("cht.sh", "\n".join(topics), "--nth=1").split()[0]
+topic = word + ("/" if word in languages else "~")
+query = ask("Consulta ao cht.sh", "", "--bind=enter:print-query", "--no-info")
+curl = sys.argv[1]
 url = "https://cht.sh/" + topic + quote(query, safe="")
 try:
     reply = subprocess.check_output([curl, "-q", "-fsS", "-G", "-d", "T", "--max-time", "15", url])
@@ -247,21 +276,7 @@ input("Enter para fechar")
 ]=]
 
 local function cheat(ctx)
-  local topics = {}
-  local function add(group, names, sep)
-    for word in names:gmatch("%S+") do
-      table.insert(topics, {title = word, subtitle = group, id = word .. sep})
-    end
-  end
-  add("Linguagem", [[golang solidity vlang v nodejs javascript tmux typescript zsh cpp c lua
-    rust python bash php haskell ArnoldC css html gdb]], "/")
-  add("Comando", [[find man tldr sed awk tr cp ls grep xargs rg ps mv kill lsof less head tail
-    tar rm rename jq cat ssh cargo git git-worktree git-status git-commit git-rebase docker
-    docker-compose stow chmod chown make]], "~")
-  local topic = prompt(rex.ui.pick{title = "cht.sh", items = topics})
-  if not topic then return end
-  local query = prompt(rex.ui.input{title = "Consulta ao cht.sh"})
-  if query then floating(ctx, {"/usr/bin/python3", "-c", lookup, "/usr/bin/curl", topic, query}) end
+  floating(ctx, {"/usr/bin/python3", "-c", lookup, "/usr/bin/curl"})
 end
 
 rex.action{name = "cheat", title = "Consultar cht.sh", run = cheat}
