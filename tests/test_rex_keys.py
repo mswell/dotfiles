@@ -46,7 +46,7 @@ class RexKeys(unittest.TestCase):
     def rx(self, *args, script=None):
         return subprocess.check_output(self.cli + list(args), env=self.env, input=script, text=True)
 
-    def choose(self, query, path="", cancel=False, client="client:test"):
+    def choose(self, query, path="", cancel=False, client="client:test", remote=False):
         # Drive the installed action in Rex's Lua VM with a simulated Mac UI.
         # All session calls still use the disposable server.
         script = """
@@ -54,7 +54,7 @@ local run
 rex.action = function(a) if a.name == "sessionizer" then run = a.run end end
 """ + self.profile.read_text() + """
 local result = {}
-rex.ui.input = function() return rex.args.query end
+rex.ui.input = function() return rex.args.query, "cancelled" end
 rex.ui.pick = function(opts)
   result.items = opts.items
   for _, item in ipairs(opts.items) do
@@ -66,11 +66,13 @@ rex.client.queue = function(name, args)
   assert(name == "session.select")
   result.selected = args.session_id
 end
-local ok, err = pcall(run, {client_id = rex.args.client})
+local ok, err = pcall(run, {client_id = rex.args.client, server = rex.args.server})
 if not ok then result.error = tostring(err) end
 return result
 """
         args = dict(query=query, path=str(path), cancel=cancel)
+        if remote:
+            args["server"] = "remote"
         if client:
             args["client"] = client
         return json.loads(self.rx("do", "-", "--args", json.dumps(args), script=script))
@@ -98,6 +100,16 @@ return result
         self.assertNotEqual(self.choose("'demo one", other)["selected"], session)
         self.assertEqual(len(json.loads(self.rx("ls", "--json"))["sessions"]), 2)
 
+    @unittest.skipUnless(shutil.which("fzf"), "requires fzf")
+    def test_open_session_and_control_characters(self):
+        unusual = self.home / "other\rthing"
+        unusual.mkdir()
+        session = json.loads(self.rx("new", "manual", "--json", "--shell=none", "--", "cat"))["session_id"]
+        result = self.choose("", session)
+        self.assertNotIn("error", result)
+        self.assertEqual(result["selected"], session)
+        self.assertIn(str(unusual), [item["subtitle"] for item in result["items"]])
+
     def test_sources_and_cancel(self):
         project = self.home / "Projects/sample"
         recent = self.home / "deep/nested/recent"
@@ -123,6 +135,9 @@ return result
         self.assertNotIn("selected", result)
         self.assertEqual(self.rx("ls", "--json"), before)
         self.assertIn("cliente", self.choose("", tree, client=None)["error"])
+        self.assertIn("cliente", self.choose("", tree, remote=True)["error"])
+        self.assertNotIn("selected", self.choose(None, tree))
+        self.assertEqual(self.rx("ls", "--json"), before)
 
 
     def test_missing_fzf(self):

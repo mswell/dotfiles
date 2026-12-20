@@ -86,15 +86,16 @@ for path in sorted(paths):
         rows[key].update(session=key, title=path.name + " (aberta)")
 
 choices = list(rows.values())
-lines = [str(i) + "\t" + (row["title"] + " " + row["subtitle"]).replace("\n", " ")
+lines = [str(i) + "\t" + row["title"] + " " + row["subtitle"]
          for i, row in enumerate(choices)]
 for var in ("FZF_DEFAULT_OPTS", "FZF_DEFAULT_OPTS_FILE"):
     os.environ.pop(var, None)
-result = subprocess.run(["fzf", "--delimiter=\t", "--nth=2..", "--filter=" + sys.argv[1]],
-                        input="\n".join(lines), text=True, stdout=subprocess.PIPE)
+result = subprocess.run(["fzf", "--read0", "--print0", "--delimiter=\t", "--nth=2..", "--filter=" + sys.argv[1]],
+                        input="\0".join(lines).encode(), stdout=subprocess.PIPE)
 if result.returncode not in (0, 1):
     sys.exit("Falha ao executar FZF")
-print(json.dumps([choices[int(line.split("\t", 1)[0])] for line in result.stdout.splitlines()]))
+records = result.stdout.split(b"\0")
+print(json.dumps([choices[int(line.split(b"\t", 1)[0])] for line in records if line]))
 ]=]
 
 local function answer(value, reason, detail)
