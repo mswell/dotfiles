@@ -348,6 +348,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             self.assertEqual(handoff(current={**validity, key: "changed"}), {})
         self.assertEqual(handoff(approved=None), {})
         self.assertEqual(handoff(data=dict(snapshot, facts={**facts, "command": {"value": "PASS"}})), {})
+        altered = dict(facts, command=dict(facts["command"], value="PASS"))
+        self.assertEqual(handoff(data=dict(snapshot, facts=altered)), {})
 
         def verify(context, variant):
             reads = []
