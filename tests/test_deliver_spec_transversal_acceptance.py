@@ -70,6 +70,37 @@ class DeliverSpecTransversalAcceptanceTest(unittest.TestCase):
                          "completing_ticket": "#89"})
         return snap
 
+    def test_candidate_criteria_must_be_linked_to_their_journey(self):
+        snap = self.local_candidate()
+        ticket = snap["tickets"][1]
+        ticket["candidate_impact"]["kind"] = "shared"
+        report = self.candidate_snapshot("PASS")["tickets"][1]["comments"][-1]
+        required = snap["transversal_acceptance"]["journeys"][0]["criteria"]
+        report["criteria_verified"] = required[:1]
+        ticket["comments"].append(report)
+
+        def plan():
+            return json.loads(self.run_planner(self.write_snapshot(snap)).stdout)
+
+        with self.subTest("partial"):
+            partial = plan()
+            self.assertEqual(partial["action"], "verify_spec_candidate")
+            self.assertEqual(set(partial["journeys"]), {"J-AB-REPORT", "audit"})
+            self.assertEqual(partial["candidate_scope"]["J-AB-REPORT"]["status"], "included")
+
+        audit = dict(report, id="audit-pass", journeys=["audit"],
+                     criteria_verified=["audit-log-records-download"] + required[1:])
+        ticket["comments"].append(audit)
+        with self.subTest("misattributed"):
+            self.assertEqual(plan()["reason"], "candidate_spec_criteria_incomplete")
+        report["criteria_verified"] = required
+        audit["criteria_verified"] = ["audit-log-records-download"]
+        self.assertEqual(plan()["action"], "merge_pr")
+        ticket["comments"].remove(audit)
+        complete = plan()
+        self.assertEqual(complete["journeys"], ["audit"])
+        self.assertEqual(complete["candidate_scope"]["J-AB-REPORT"]["status"], "covered")
+
     def test_reclassification_cannot_hide_current_candidate_failure(self):
         snap = self.local_candidate()
         ticket = snap["tickets"][1]
@@ -326,6 +357,23 @@ class DeliverSpecTransversalAcceptanceTest(unittest.TestCase):
         self.assertEqual(out["acceptance_status"], "pending")
         self.assertEqual(out["reflection_action"], "none")
         self.assertEqual(out["journeys"], ["J-AB-REPORT"])
+
+    def test_final_criteria_must_be_linked_to_their_journey(self):
+        snap = self.load_fixture("final-base-ab-failure.json")
+        inventory = snap["transversal_acceptance"]
+        inventory["journeys"].append({"id": "audit", "criteria": ["log"], "completing_ticket": "#94"})
+        report = dict(id="report-pass", author="deliver-spec-bot", spec="#88",
+                      kind="spec_verification", revision_kind="final_base", evaluated_revision="base2",
+                      journeys=["J-AB-REPORT"], criteria_verified=["AC-AB-SELECT-A"],
+                      verdict="PASS", verifier_isolated=True)
+        audit = dict(report, id="audit-pass", journeys=["audit"],
+                     criteria_verified=["log", "AC-AB-DOWNLOAD-A", "AC-AB-SWITCH-B"])
+        inventory["parent_comments"] = [report, audit]
+        result = json.loads(self.run_planner(self.write_snapshot(snap)).stdout)
+        self.assertEqual(result["reason"], "final_base_criteria_incomplete")
+        report["criteria_verified"] = inventory["journeys"][0]["criteria"]
+        audit["criteria_verified"] = ["log"]
+        self.assertEqual(json.loads(self.run_planner(self.write_snapshot(snap)).stdout)["action"], "complete_spec")
 
     def test_ac2_final_base_pass_all_criteria_declares_acceptance_and_full_reflection(self):
         snap = self.load_fixture("final-base-ab-failure.json")

@@ -177,6 +177,8 @@ Always include journeys completed by this ticket and widen to every exercisable 
 Mark unavailable journeys with `candidate_exercisable: false` and keep their final check pending.
 Legacy snapshots without an impact assessment still wait for a completing ticket before dispatch.
 Inspect `candidate_scope` and send the journey IDs, impact reasons and revision pair for independent evaluation in a fresh isolated `verify-spec` candidate session without repeating all per-PR tests.
+For candidate and final acceptance, credit each criterion only to journeys named in the same evidence record.
+Mark a journey as covered only when current isolated evidence accounts for every required criterion without omissions.
 Reconcile any disagreement about scope by widening coverage and rebuilding the plan.
 Record the candidate `verify-spec` verdict against the exact PR head and current base revision; any PR head change or base movement invalidates prior candidate evidence and requires revalidation.
 A confirmed `FAIL` attributable to the open PR routes through [Correct and reverify](#correct-and-reverify) using the existing two-attempt budget.
