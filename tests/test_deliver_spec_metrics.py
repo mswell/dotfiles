@@ -28,6 +28,134 @@ def snapshot_tree(root_dir):
 
 
 class DeliverSpecMetricsTest(unittest.TestCase):
+    def test_correction_execution_requires_evidence_and_counts_once(self):
+        reservation = dict(id="r", stage="correction_reservation", ticket="#1", attempt=1,
+                           revision="a", executed=True, resulting_head="b")
+        outcome = dict(id="o", stage="correction_outcome", ticket="#1", attempt=1, revision="a")
+        sample = dict(revision="a", input_tokens=4, output_tokens=1)
+        for entries, count in [
+            ([dict(outcome, disposition=state)], 0) for state in ("interrupted", "blocked", "stale")
+        ] + [
+            ([reservation], 1),
+            ([reservation, dict(outcome, disposition="success")], 1),
+        ]:
+            path = self.write_case(dict(spec="#1", entries=entries, local_usage={"r": sample, "o": sample}))
+            report = json.loads(self.run_summarizer(path).stdout)
+            self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], count)
+            self.assertEqual(report["execution_usage"]["executions"], count)
+            self.assertEqual(report["execution_usage"]["total_tokens"], 5 if count else None)
+
+    def test_resumed_reservation_retains_execution_evidence(self):
+        reservation = dict(id="r", stage="correction_reservation", ticket="#1", attempt=1, revision="a",
+                           disposition="reserved")
+        sample = dict(revision="a", input_tokens=4, output_tokens=1)
+        for key, source in [("r", "r"), ("s", "s"), ("r", "alias")]:
+            completed = dict(reservation, id=key, executed=True, resulting_head="b", evidence="commit b",
+                             disposition="success")
+            if source != key:
+                completed["duplicate_ids"] = [source]
+            for entries in ([reservation, completed], [completed, reservation]):
+                with self.subTest(entries=entries):
+                    path = self.write_case(dict(spec="#1", entries=entries, local_usage={source: sample}))
+                    report = json.loads(self.run_summarizer(path).stdout)
+                    self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 1)
+                    usage = report["execution_usage"]
+                    self.assertEqual((usage["reservations"], usage["executions"], usage["total_tokens"]), (1, 1, 5))
+
+    def test_execution_alias_types_cannot_hide_invalid_usage(self):
+        entry = dict(id="r", stage="delivery_review", revision="aa", ticket="#1", attempt=1)
+        entries = [entry, dict(entry, id="s")]
+        sample = dict(revision="aa", input_tokens=0, output_tokens=1, intervals_ms=[["ci", 0, 1]])
+        for invalid in [dict(sample, input_tokens=False), dict(sample, output_tokens=1.0),
+                        dict(sample, intervals_ms=[["ci", False, 1]])]:
+            for order in [entries, entries[::-1]]:
+                with self.subTest(invalid=invalid, order=order):
+                    path = self.write_case(dict(spec="#1", entries=order, local_usage={"r": sample, "s": invalid}))
+                    usage = json.loads(self.run_summarizer(path).stdout)["execution_usage"]
+                    self.assertIsNone(usage["total_tokens"])
+                    self.assertEqual(usage["token_coverage"], "0/1")
+                    self.assertEqual(usage["interval_coverage"], "0/1")
+
+    def test_execution_intervals_and_inclusive_usage_on_restart(self):
+        entries = [dict(id=str(i), stage=stage, revision="a1", ticket="#1", attempt=1)
+                   for i, stage in enumerate(["delivery_review", "verification", "correction_reservation"])]
+        parent = dict(revision="a1", input_tokens=100, cached_input_tokens=60, output_tokens=20,
+                      scope="inclusive", intervals_ms=[["active", 0, 10], ["ci", 15, 25]])
+        child = dict(revision="a1", input_tokens=30, output_tokens=5, parent_id="0",
+                     intervals_ms=[["active", 5, 12], ["tool", 10, 15]])
+        data = dict(spec="#1", entries=entries + [dict(entries[1], id="retry")],
+                    local_usage={"0": parent, "retry": child, "2": parent})
+
+        def observe():
+            path = self.write_case(data)
+            return json.loads(self.run_summarizer(path).stdout)["execution_usage"]
+
+        result = observe()
+        self.assertEqual(result["total_tokens"], 120)
+        self.assertEqual(result["executions"], 2)
+        self.assertEqual(result["reservations"], 1)
+        self.assertEqual(result["activity_ms"], {"active": 12, "tool": 5, "ci": 10})
+        self.assertEqual((result["observed_ms"], result["wall_ms"]), (25, 25))
+        parent["intervals_ms"][1][2] = 45
+        longer = observe()
+        self.assertEqual(longer["total_tokens"], 120)
+        self.assertEqual(longer["activity_ms"]["ci"], 30)
+        parent["scope"] = "exclusive"
+        self.assertEqual(observe()["total_tokens"], 155)
+        child["parent_id"] = "missing"
+        child["intervals_ms"] = [["active", 10, 1]]
+        incomplete = observe()
+        self.assertIsNone(incomplete["total_tokens"])
+        self.assertIsNone(incomplete["wall_ms"])
+        self.assertEqual(incomplete["interval_coverage"], "1/2")
+
+    def test_cohort_boolean_number_conflicts_are_order_independent(self):
+        accepted = dict(id="a", spec="#1", accepted=True, cost=dict(value=11, unit="EUR"))
+        failed = dict(id="b", spec="#2", accepted=False, cost=dict(value=0, unit="EUR"))
+        for valid, invalid in [
+            (failed, dict(failed, cost=dict(value=False, unit="EUR"))),
+            (dict(failed, accepted=True), dict(failed, accepted=1)),
+        ]:
+            for pair in [(valid, invalid), (invalid, valid)]:
+                with self.subTest(pair=pair):
+                    path = self.write_case(dict(spec="#1", local_cohort=[accepted, *pair]))
+                    metric = json.loads(self.run_summarizer(path).stdout)["cost_per_accepted_spec"]
+                    self.assertEqual(metric["status"], "unknown")
+                    self.assertIsNone(metric["value"])
+                    self.assertEqual(metric["reason"], "conflicting_round")
+                    self.assertEqual(metric["coverage"]["ratio"], "1/2")
+                    self.assertEqual(metric["outcome_coverage"]["ratio"], "1/2")
+
+    def test_cohort_counts_failed_rounds_and_distinct_accepted_specs(self):
+        accepted = dict(id="r1", spec="#1", accepted=True, cost=dict(value=8, unit="USD"))
+        failed = dict(id="r2", spec="#2", accepted=False, cost=dict(value=2, unit="USD"))
+        data = dict(spec="#1", window=dict(label="pilot"), local_cohort=[accepted, failed, accepted],
+                    tickets=[dict(id="#3", accepted=True, cost=dict(value=6, unit="USD"))])
+        path = self.write_case(data)
+        report = json.loads(self.run_summarizer(path).stdout)
+        self.assertEqual(report["delivery_outcome"]["cost_per_acceptance"]["value"], 6)
+        cost = report["cost_per_accepted_spec"]
+        self.assertEqual((cost["value"], cost["numerator"], cost["denominator"]), (10, 10, 1))
+        self.assertEqual(cost["coverage"]["ratio"], "2/2")
+        self.assertEqual(cost["window"]["label"], "pilot")
+        self.assertIn("10 USD", self.run_summarizer(path, False).stdout)
+        for rounds, reason, coverage in [
+            ([failed], "zero_denominator", "1/1"),
+            ([dict(failed, cost=dict(value=10**333, unit="USD"))], "incomplete_cost", "0/1"),
+            ([dict(item, cost=dict(value=1e308, unit="USD")) for item in (accepted, failed)],
+             "cost_overflow", "2/2"),
+            ([accepted, dict(failed, cost=dict(value=2, unit="EUR"))], "mixed_units", "2/2"),
+            ([accepted, dict(failed, cost=None)], "incomplete_cost", "1/2"),
+            ([accepted, dict(failed, accepted=None)], "incomplete_outcome", "2/2"),
+            ([accepted, dict(accepted, accepted=False)], "conflicting_round", "0/1"),
+        ]:
+            path = self.write_case(dict(data, local_cohort=rounds))
+            metric = json.loads(self.run_summarizer(path).stdout)["cost_per_accepted_spec"]
+            self.assertIsNone(metric["value"])
+            self.assertEqual(metric["reason"], reason)
+            self.assertEqual(metric["coverage"]["ratio"], coverage)
+            self.assertIn(reason, self.run_summarizer(path, False).stdout)
+
     def run_summarizer(self, path, as_json=True, cwd=None):
         cmd = [sys.executable, str(SUMMARIZER), str(path)]
         if as_json:

@@ -1,5 +1,6 @@
 """Project local, per-event measurements without reading or publishing harness logs."""
 
+import json
 import re
 
 
@@ -19,27 +20,37 @@ def public_alias(value):
             and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]{0,15}(?:-[a-zA-Z0-9]{1,16}|[.][0-9]{1,4})*", value))
 
 
+def event_ids(entry):
+    aliases = entry.get("duplicate_ids")
+    events = [entry.get("id")] + (aliases if isinstance(aliases, list) else [])
+    return [str(key) for key in events if type(key) in (str, int)]
+
+
+def measurement(entry, samples):
+    candidates = [samples[key] for key in event_ids(entry) if isinstance(samples.get(key), dict)]
+    revision = entry.get("revision") or entry.get("head")
+    reason = "missing"
+    matches = [item for item in candidates if item.get("revision") == revision]
+    sample = matches[0] if matches else {}
+    # Token counts and interval bounds require integers, even when 0 == False or 1 == 1.0.
+    if len(matches) > 1 and len({json.dumps(item, sort_keys=True) for item in matches}) > 1:
+        sample = {}
+        reason = "conflicting_samples"
+    elif candidates and (not label(revision) or not matches):
+        sample = {}
+        reason = "unverified_revision"
+    return sample, reason
+
+
 def stage_usage(entries, samples, ticket=None):
     samples = samples if isinstance(samples, dict) else {}
     rows = []
     for entry in entries:
-        aliases = entry.get("duplicate_ids")
-        events = [entry.get("id")] + (aliases if isinstance(aliases, list) else [])
-        candidates = [samples[str(key)] for key in events
-                      if type(key) in (str, int) and isinstance(samples.get(str(key)), dict)]
         revision = entry.get("revision") or entry.get("head")
         stage = entry.get("stage")
         row = {"stage": stage if isinstance(stage, str) and re.fullmatch(r"[a-z_]{1,64}", stage) else None, "unknown": {}}
-        reason = "missing"
-        matches = [item for item in candidates if item.get("revision") == revision]
-        sample = matches[0] if matches else {}
-        if matches and any(item != sample for item in matches):
-            sample = {}
-            reason = "conflicting_samples"
-        elif candidates and (not label(revision) or not matches):
-            sample = {}
-            reason = "unverified_revision"
-        elif sample.get("counter", "incremental") != "incremental" or sample.get("scope", "exclusive") != "exclusive":
+        sample, reason = measurement(entry, samples)
+        if sample.get("counter", "incremental") != "incremental" or sample.get("scope", "exclusive") != "exclusive":
             sample = {}
             reason = "unsupported_accounting"
 
@@ -82,3 +93,76 @@ def usage_lines(report):
             values.append(f"{field}={value}")
         yield f"  {row['stage'] or 'unknown'} " + " ".join(values)
     yield "  Coverage " + " ".join(f"{key}={value}" for key, value in report["coverage"].items())
+
+
+def union_ms(intervals):
+    end = total = 0
+    for start, stop in sorted(intervals):
+        total += max(0, stop - max(start, end))
+        end = max(end, stop)
+    return total
+
+
+def execution_usage(entries, samples, corrections):
+    samples = samples if isinstance(samples, dict) else {}
+    reservations = sum(entry.get("stage") == "correction_reservation" for entry in entries)
+    runs = [entry for entry in entries
+            if entry.get("stage") not in ("correction_reservation", "correction_outcome", "pause", "merge_intent")
+            and entry.get("executed") is not False]
+    runs.extend(corrections)
+    ids = {}
+    invalid = set()
+    for index, entry in enumerate(runs):
+        for key in event_ids(entry):
+            previous = ids.setdefault(key, index)
+            if previous != index:
+                invalid.update((previous, index))
+
+    measurements = [measurement(entry, samples)[0] for entry in runs]
+    activities = {"active": [], "tool": [], "ci": []}
+    timed = counted = tokens = 0
+    for index, sample in enumerate(measurements):
+        intervals = sample.get("intervals_ms")
+        if index not in invalid and isinstance(intervals, list) and intervals and all(
+            isinstance(span, list) and len(span) == 3 and isinstance(span[0], str)
+            and span[0] in activities and type(span[1]) is int and type(span[2]) is int
+            and 0 <= span[1] <= span[2] for span in intervals
+        ):
+            timed += 1
+            for kind, start, end in intervals:
+                activities[kind].append((start, end))
+
+        # Only the outermost inclusive counter contributes for its entire subtree.
+        current = index
+        seen = set()
+        included = False
+        while current is not None and current not in invalid and current not in seen:
+            seen.add(current)
+            node = measurements[current]
+            scope = node.get("scope", "exclusive")
+            if scope not in ("inclusive", "exclusive"):
+                break
+            if current != index and scope == "inclusive":
+                included = True
+            parent = node.get("parent_id")
+            if parent is None:
+                incoming, outgoing = sample.get("input_tokens"), sample.get("output_tokens")
+                if included:
+                    counted += 1
+                elif (sample.get("counter", "incremental") == "incremental"
+                      and type(incoming) is int and type(outgoing) is int and min(incoming, outgoing) >= 0):
+                    counted += 1
+                    tokens += incoming + outgoing
+                break
+            current = ids.get(str(parent)) if type(parent) in (str, int) else None
+
+    spans = [span for group in activities.values() for span in group]
+    return {
+        "executions": len(runs), "reservations": reservations,
+        "total_tokens": tokens if runs and counted == len(runs) else None,
+        "token_coverage": f"{counted}/{len(runs)}",
+        "interval_coverage": f"{timed}/{len(runs)}",
+        "activity_ms": {key: union_ms(group) if group else None for key, group in activities.items()},
+        "observed_ms": union_ms(spans) if spans else None,
+        "wall_ms": max(stop for _, stop in spans) - min(spans)[0] if spans and timed == len(runs) else None,
+    }

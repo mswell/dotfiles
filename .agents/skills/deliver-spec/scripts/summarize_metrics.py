@@ -1,6 +1,7 @@
 """Summarize deliver-spec rework metrics and post-acceptance regressions in read-only mode."""
 
 import argparse
+from decimal import Decimal
 import json
 import math
 from pathlib import Path
@@ -9,7 +10,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from check_dossier import equivalence_key
-from stage_usage import stage_usage, usage_lines
+from stage_usage import execution_usage, stage_usage, usage_lines
 
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
@@ -327,6 +328,78 @@ def evaluate_safety_and_sharing(data, hygiene):
     return sharing, safety
 
 
+def same_round(previous, current):
+    if previous != current:
+        return False
+    # Dict equality treats False as 0 and True as 1, unlike the metric validators.
+    if isinstance(previous.get("accepted"), bool) != isinstance(current.get("accepted"), bool):
+        return False
+    cost = previous.get("cost")
+    return (not isinstance(cost, dict)
+            or isinstance(cost.get("value"), bool) == isinstance(current["cost"].get("value"), bool))
+
+
+def cohort_cost(raw, window):
+    rounds = {}
+    missing_ids = 0
+    for item in raw if isinstance(raw, list) else []:
+        key = as_clean_str(item.get("id")) if isinstance(item, dict) else ""
+        if not key:
+            missing_ids += 1
+        elif key in rounds and not same_round(rounds[key], item):
+            rounds[key] = None
+        else:
+            rounds[key] = item
+
+    total = len(rounds) + missing_ids
+    accepted = set()
+    known = covered = 0
+    partials = {}
+    for item in rounds.values():
+        if item is None:
+            continue
+        spec = as_clean_str(item.get("spec"))
+        if spec and isinstance(item.get("accepted"), bool):
+            known += 1
+            if item["accepted"]:
+                accepted.add(spec)
+        cost = item.get("cost")
+        if isinstance(cost, dict):
+            value, unit = cost.get("value"), as_clean_str(cost.get("unit"))
+            if (re.fullmatch("[A-Z]{3}", unit) and type(value) in (int, float)
+                    and 0 <= value <= sys.float_info.max):
+                covered += 1
+                partials[unit] = partials.get(unit, 0) + Decimal(str(value))
+
+    amounts = {unit: float(value) for unit, value in partials.items() if value <= sys.float_info.max}
+    reason = None
+    if len(amounts) != len(partials):
+        reason = "cost_overflow"
+    elif not total:
+        reason = "missing_cohort"
+    elif None in rounds.values():
+        reason = "conflicting_round"
+    elif missing_ids:
+        reason = "missing_round_id"
+    elif len(partials) > 1:
+        reason = "mixed_units"
+    elif covered != total:
+        reason = "incomplete_cost"
+    elif known != total:
+        reason = "incomplete_outcome"
+    elif not accepted:
+        reason = "zero_denominator"
+    numerator = next(iter(amounts.values())) if covered == total and len(partials) == len(amounts) == 1 else None
+    return {
+        "window": window, "coverage": make_coverage(covered, total),
+        "outcome_coverage": make_coverage(known, total),
+        "observed_by_unit": amounts, "unit": next(iter(partials)) if len(partials) == 1 else None,
+        "numerator": numerator, "denominator": len(accepted) if known == total and total else None,
+        "status": "unknown" if reason else "computed", "reason": reason,
+        "value": numerator / len(accepted) if not reason else None,
+    }
+
+
 def summarize_metrics(data):
     if not isinstance(data, dict):
         raise ValueError("Input must be a JSON object")
@@ -400,12 +473,23 @@ def summarize_metrics(data):
         )
 
         # Usage distinguishes separate evidence even when the legacy outcome is identical.
-        if not entry_id or entry_id not in seen_entry_ids:
-            usage_key = (semantic_key, equivalence_key(clean_entry))
+        reservation = clean_entry.get("stage") == "correction_reservation"
+        if reservation:
+            # Verdict, disposition and failure class can change as the same attempt completes.
+            semantic_key = semantic_key[:6]
+        usage_key = (semantic_key, None if reservation else equivalence_key(clean_entry))
+        # A resumed reservation can supply proof of execution after the first snapshot.
+        if (reservation and usage_key in usage_events
+                and clean_entry.get("executed") is True and is_nonempty_str(clean_entry.get("resulting_head"))):
+            usage_events[usage_key].update(executed=True, resulting_head=clean_entry["resulting_head"])
+        if not entry_id or entry_id not in seen_entry_ids or (reservation and usage_key in usage_events):
             aliases = clean_entry.get("duplicate_ids")
             aliases = list(aliases) if isinstance(aliases, list) else []
             if usage_key in usage_events:
-                usage_events[usage_key]["duplicate_ids"].extend([clean_entry.get("id"), *aliases])
+                event = usage_events[usage_key]
+                if clean_entry.get("id") != event.get("id"):
+                    aliases.append(clean_entry.get("id"))
+                event["duplicate_ids"].extend(aliases)
             else:
                 usage_events[usage_key] = dict(clean_entry, duplicate_ids=aliases)
 
@@ -416,7 +500,7 @@ def summarize_metrics(data):
         if entry_id:
             seen_entry_ids.add(entry_id)
         seen_entry_semantics.add(semantic_key)
-        unique_entries.append(clean_entry)
+        unique_entries.append(usage_events[usage_key])
 
         tid = as_clean_str(clean_entry.get("ticket"))
         if tid and tid not in ticket_map:
@@ -433,7 +517,7 @@ def summarize_metrics(data):
     inconclusive_tickets = set()
 
     reserved_pairs = {}
-    executed_pairs = set()
+    executed_pairs = {}
     explicitly_interrupted_pairs = set()
 
     human_intervention_tickets = set()
@@ -485,7 +569,7 @@ def summarize_metrics(data):
             pair = (tid, attempt if attempt is not None else 1)
             reserved_pairs[pair] = entry
             if entry.get("executed") is True and is_nonempty_str(entry.get("resulting_head")):
-                executed_pairs.add(pair)
+                executed_pairs.setdefault(pair, entry)
             elif entry.get("executed") is False or disposition in ("interrupted", "stale", "blocked"):
                 explicitly_interrupted_pairs.add(pair)
 
@@ -497,7 +581,7 @@ def summarize_metrics(data):
                 entry.get("executed") is True
                 and (is_nonempty_str(entry.get("resulting_head")) or bool(rev))
             ):
-                executed_pairs.add(pair)
+                executed_pairs[pair] = entry
             else:
                 explicitly_interrupted_pairs.add(pair)
 
@@ -842,6 +926,8 @@ def summarize_metrics(data):
             "regression_duplicates_removed": regression_duplicates_removed,
         },
         "delivery_outcome": delivery_outcome,
+        "cost_per_accepted_spec": cohort_cost(data.get("local_cohort"), window),
+        "execution_usage": execution_usage(usage_events.values(), data.get("local_usage"), executed_pairs.values()),
         "stage_usage": stage_usage(usage_events.values(), data.get("local_usage"), data.get("ticket")),
         "post_acceptance_effect": post_acceptance_effect,
     }
@@ -875,6 +961,18 @@ def format_human_summary(report):
         f"  Escape rate: {post['escape_rate']['ratio']} (status: {post['escape_rate']['status']})",
         f"  Linked/observed regressions: {len(post['regressions'])}",
     ]
+    cost = report["cost_per_accepted_spec"]
+    value = f"{cost['value']:g} {cost['unit']}" if not cost["reason"] else f"unknown ({cost['reason']})"
+    window = cost["window"]
+    lines.append(f"Cost per accepted spec: {value} (accepted specs {cost['denominator']}, "
+                 f"observed {cost['observed_by_unit']}, coverage {cost['coverage']['ratio']}, "
+                 f"outcomes {cost['outcome_coverage']['ratio']}, "
+                 f"window {window['label']} {window['start']} to {window['end']})")
+    runs = report["execution_usage"]
+    lines.append(f"Executions {runs['executions']}, reservations {runs['reservations']}, "
+                 f"tokens {runs['total_tokens']} (coverage {runs['token_coverage']}), "
+                 f"wall_ms {runs['wall_ms']}, observed_ms {runs['observed_ms']}, "
+                 f"activity_ms {runs['activity_ms']} (coverage {runs['interval_coverage']})")
     lines.extend(usage_lines(report["stage_usage"]))
     return "\n".join(lines)
 
