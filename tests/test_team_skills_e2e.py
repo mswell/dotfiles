@@ -375,6 +375,13 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                 self.assertEqual(invoke(), default)
                 obj[key] = original
 
+        plan["metric"] = "cost"
+        self.assertEqual(invoke(), default)
+        for run in runs:
+            if run["configuration"] == "model":
+                run["cost"] = 0.5
+        self.assertEqual(invoke(), dict(model="alternate", permissions="read"))
+
     def test_installed_profile_execution(self):
         gh = SimulatedGitHub()
         gh.open_pr("#201", "#301", "rev")
