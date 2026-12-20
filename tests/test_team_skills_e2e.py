@@ -323,6 +323,60 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_installed_profile_simulation(self):
+        gh = SimulatedGitHub()
+        gh.open_pr("#201", "#301", "h", ci_status="green")
+        gh.add_pr_verification("#201", "#301", "h", "PASS", "isolated")
+        baseline = self.plan_next(gh, "standard.json")
+        self.assertEqual(baseline["action"], "merge_pr")
+        snapshot = gh.snapshot()
+        snapshot["harness"].update(model="current", budget=10, permissions=["read"])
+        ticket = snapshot["tickets"][0]
+        ticket["cost"] = {"value": 0, "unit": "USD"}
+        for kind, expected in [("reversible_docs", "Light"), ("feature", "Standard"),
+                               ("sensitive_migration", "Rigorous")]:
+            ticket["risk"] = dict(kind=kind, persistence=False, permissions=False, verifier_change=False)
+            path = self.write_json("risk.json", snapshot)
+            before = path.read_bytes()
+            proc = self.run_installed("deliver-spec", "scripts/plan_next_action.py", str(path),
+                                      "--json", "--simulate-profile")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            result = json.loads(proc.stdout)
+            simulation = result.pop("profile_simulation")
+            self.assertEqual(result, baseline)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(simulation["execution"], "Standard")
+            self.assertEqual(simulation["recommendation"], expected)
+            self.assertIn(kind, simulation["reasons"])
+            self.assertTrue(simulation["optional_steps"])
+            self.assertIn("isolated_verification", simulation["mandatory_controls"])
+            self.assertEqual(simulation["observed_cost"], ticket["cost"])
+
+    def test_profile_discovery_replaces_light_even_when_paused(self):
+        gh = SimulatedGitHub()
+        gh.open_pr("#201", "#301", "h")
+        snapshot = gh.snapshot()
+        snapshot["harness"].clear()
+        ticket = snapshot["tickets"][0]
+        ticket["cost"] = {"value": True, "unit": "USD"}
+        safe = dict(kind="reversible_docs", persistence=False, permissions=False, verifier_change=False)
+        for risk, reason in [(None, "unknown"), ({"kind": "reversible_docs"}, "unknown"),
+                             (dict(safe, permissions=0), "unknown"), (dict(safe, extra=True), "unknown"),
+                             (dict(safe, persistence=True), "persistence"),
+                             (dict(safe, permissions=True), "permissions"),
+                             (dict(safe, verifier_change=True), "verifier_change")]:
+            ticket["risk"] = risk
+            path = self.write_json("risk.json", snapshot)
+            proc = self.run_installed("deliver-spec", "scripts/plan_next_action.py", str(path),
+                                      "--simulate-profile")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("action: pause", proc.stdout)
+            self.assertIn("recommendation: Rigorous", proc.stdout)
+            self.assertIn(reason, proc.stdout)
+            self.assertIn("observed_cost: unknown", proc.stdout)
+            self.assertIn("extend negative controls", proc.stdout)
+            self.assertNotIn("shorten preparation", proc.stdout)
+
     def test_installed_candidate_scope_does_not_filter_final_inventory(self):
         gh = SimulatedGitHub(spec_id="#88")
         gh.journeys[0]["completing_ticket"] = "#201"

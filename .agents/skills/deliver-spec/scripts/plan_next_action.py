@@ -1922,6 +1922,47 @@ def plan_next_action(snapshot):
     )
 
 
+def simulate_profile(snapshot, ticket_id):
+    ticket = next((t for t in snapshot["tickets"] if t["id"] == ticket_id), {})
+    risk = ticket.get("risk")
+    risk = risk if isinstance(risk, dict) else {}
+    kind = risk.get("kind")
+    flags = ("persistence", "permissions", "verifier_change")
+    known = (kind in ("reversible_docs", "feature", "sensitive_migration")
+             and set(risk) == {"kind", *flags}
+             and all(isinstance(risk[key], bool) for key in flags))
+    discoveries = [key for key in flags if risk.get(key) is True]
+    reasons = [kind if known else "unknown", *discoveries]
+    if not known or discoveries or kind == "sensitive_migration":
+        profile = "Rigorous"
+    elif kind == "reversible_docs":
+        profile = "Light"
+    else:
+        profile = "Standard"
+
+    cost = ticket.get("cost")
+    cost = cost if isinstance(cost, dict) else {}
+    value, unit = cost.get("value"), cost.get("unit")
+    measured = (type(value) in (float, int) and 0 <= value < float("inf")
+                and isinstance(unit, str) and re.fullmatch("[A-Z]{3}", unit))
+    return {
+        "execution": "Standard",
+        "recommendation": profile,
+        "reasons": reasons,
+        "optional_steps": {
+            "Light": ["shorten preparation and output", "focus optional investigations"],
+            "Standard": ["retain usual preparation, investigation and review"],
+            "Rigorous": ["extend negative controls", "investigate failure paths", "deepen risk review"],
+        }[profile],
+        "mandatory_controls": [
+            "one_ticket", "isolated_verification", "valid_ci_and_head", "base_reconciliation",
+            "pause_rules", "two_persistent_corrections", "post_merge_history",
+            "full_required_acceptance", "unchanged_verdicts", "learning_authorization",
+        ],
+        "observed_cost": {"value": value, "unit": unit} if measured else "unknown",
+    }
+
+
 def format_human(decision):
     lines = [
         f"spec: {decision['spec']}",
@@ -1956,6 +1997,14 @@ def format_human(decision):
             lines.append(f"  - {item}")
     if decision["unlock_condition"]:
         lines.append(f"unlock_condition: {decision['unlock_condition']}")
+    if "profile_simulation" in decision:
+        lines.append("profile_simulation (advisory only):")
+        for key, value in decision["profile_simulation"].items():
+            if isinstance(value, list):
+                value = ", ".join(value)
+            elif isinstance(value, dict):
+                value = f"{value['value']} {value['unit']}"
+            lines.append(f"  {key}: {value}")
     return "\n".join(lines)
 
 
@@ -1965,6 +2014,7 @@ def main(argv=None):
     )
     parser.add_argument("snapshot", help="Path to normalized snapshot JSON file (or '-' for stdin)")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print structured JSON output")
+    parser.add_argument("--simulate-profile", action="store_true", help="Compare risk profile without changing execution")
     args = parser.parse_args(argv)
 
     try:
@@ -1980,6 +2030,8 @@ def main(argv=None):
         return 1
 
     decision = plan_next_action(snapshot)
+    if args.simulate_profile:
+        decision["profile_simulation"] = simulate_profile(snapshot, decision["ticket"])
     if args.as_json:
         print(json.dumps(decision, indent=2))
     else:
