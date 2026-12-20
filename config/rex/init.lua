@@ -198,7 +198,7 @@ local function agent(ctx, program, label, ask)
     options = {cwd = cwd, command = {path}},
   }
   assert(rex.call("session.new_window", {
-    session_id = ctx.session_id, window_label = label, layout = layout,
+    session_id = ctx.session_id, window_label = label, layout = layout, focus = false,
   }))
 end
 

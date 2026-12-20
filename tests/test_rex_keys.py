@@ -66,9 +66,10 @@ class RexAgents(RexCase):
         self.bin = self.home / ".local/bin"
         self.bin.mkdir(parents=True)
 
-    def stub(self, name):
+    def stub(self, name, url=None):
         path = self.bin / name
-        path.write_text('#!/bin/sh\necho "${0##*/} $# $REX_BLOCK"\npwd -P\nexec /bin/cat\n')
+        output = f"echo {url}" if url else 'echo "${0##*/} $# $REX_BLOCK"\npwd -P'
+        path.write_text(f"#!/bin/sh\n{output}\nexec /bin/cat\n")
         path.chmod(0o700)
 
     def windows(self):
@@ -101,6 +102,59 @@ class RexAgents(RexCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
                 self.assertEqual(self.windows(), before)
+
+    def test_links_after_launch(self):
+        source = "https://source.invalid/"
+        self.rx("send", *self.target, source)
+        self.rx("send-key", *self.target, "enter")
+        opener = self.bin / "open"
+        opened = self.home / "opened"
+        opener.write_text(f'#!/bin/sh\necho "$@" >> "{opened}"\n')
+        opener.chmod(0o700)
+        script = """
+rex.ui.pick = function(opts)
+  assert(#opts.items == 1 and opts.items[1].title == rex.args.url, rex.json.encode(opts.items))
+  if rex.args.cancel then return nil, "cancelled" end
+  return opts.items[1].id
+end
+""" + self.profile.read_text().replace("/usr/bin/open", str(opener))
+
+        def links(url, cancel=False):
+            # Follow the server's active pane without restoring the original focus.
+            state = json.loads(self.rx("session", "inspect", self.session, "--json"))
+            active = next(w for w in state["windows"] if w["window_id"] == state["active_window_id"])
+            self.rx("do", "-s", self.session, "-b", active["focused_block_id"], "-",
+                    "--action", self.bindings[None, "ctrl+a>u"][0],
+                    "--args", json.dumps(dict(url=url, cancel=cancel)), script=script)
+
+        other = json.loads(self.rx("new", "other", "--json", "--shell=none", "--", "/bin/cat"))
+        before = json.loads(self.rx("session", "inspect", other["session_id"], "--json"))
+        for key, program, label in [("a", "pi", "Pi"), ("p", "pi", "Named"), ("c", "codex", "Codex")]:
+            with self.subTest(key=key):
+                self.rx("focus", self.block)
+                agent = f"https://{program}.invalid/{key}"
+                self.stub(program, agent)
+                self.launch(key, label)
+                window = self.windows()[-1]
+                self.assertEqual(window["label"], label)
+                block = window["focused_block_id"]
+                for _ in range(100):
+                    if agent in self.rx("capture", "-s", self.session, "-b", block, "--trim"):
+                        break
+                    time.sleep(.03)
+                else:
+                    self.fail("Missing agent URL")
+                links(source, cancel=True)
+                self.assertFalse(opened.exists())
+                links(source)
+                self.assertEqual(opened.read_text().splitlines(), [source])
+                self.rx("focus", block)
+                links(agent)
+                self.assertEqual(opened.read_text().splitlines(), [source, agent])
+                opened.unlink()
+        after = json.loads(self.rx("session", "inspect", other["session_id"], "--json"))
+        for field in ("active_window_id", "windows"):
+            self.assertEqual(after[field], before[field])
 
     def test_launch(self):
         self.stub("pi")
