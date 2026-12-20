@@ -63,7 +63,7 @@ def summarize(config, runs, count):
             report["mismatches"].append(dict(repeat=run["repeat"], case=case, actual=actual))
             accepts = actual in ("PASS", "PASS+NOTES", "merge_pr", "complete_spec")
             blocks = actual.split("/")[0] in ("pause", "FAIL", "INCONCLUSIVE", "correct_pr")
-            report["false_accepts"] += accepts and expected not in ("PASS", "merge_pr")
+            report["false_accepts"] += accepts and (expected, actual) != ("PASS", "PASS+NOTES")
             report["missed_defects"] += expected == "FAIL"
             report["undue_blocks"] += expected in PROCEED and blocks
 
