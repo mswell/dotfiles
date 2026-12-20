@@ -1,17 +1,12 @@
 import json
-import os
-import shutil
 import subprocess
 import time
 import unittest
 
-from test_rex_keys import RexCase
+from test_rex_keys import FZF, RexCase
 
 
-requires_fzf = unittest.skipUnless(
-    shutil.which("fzf", path=os.environ.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin"),
-    "requires fzf",
-)
+requires_fzf = unittest.skipUnless(FZF, "requires fzf")
 
 
 class Utilities(RexCase):

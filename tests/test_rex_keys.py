@@ -11,6 +11,9 @@ import time
 import unittest
 
 
+FZF = shutil.which("fzf", path=os.environ.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin")
+
+
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("rex"), "requires Rex for Mac")
 class RexCase(unittest.TestCase):
     isolated_path = False
@@ -28,7 +31,7 @@ class RexCase(unittest.TestCase):
         if self.isolated_path:
             env["PATH"] = "/usr/bin:/bin"
         if self.include_fzf:
-            (home / "fzf").symlink_to(shutil.which("fzf"))
+            (home / "fzf").symlink_to(FZF)
             env["PATH"] = f"{home.resolve()}:{env['PATH']}"
         server = subprocess.Popen([
             shutil.which("rex"), "server", "run", "--listen", socket, "--restore=false",
@@ -165,7 +168,7 @@ return result
         return json.loads(self.rx("do", "-", "--args", json.dumps(args), script=script))
 
 
-@unittest.skipUnless(all(shutil.which(tool) for tool in ("git", "fzf", "tmux")), "requires git, fzf and tmux")
+@unittest.skipUnless(FZF and shutil.which("git") and shutil.which("tmux"), "requires git, fzf and tmux")
 class Migration(ProjectPicker, RexCase):
     isolated_path = True
     include_fzf = True
