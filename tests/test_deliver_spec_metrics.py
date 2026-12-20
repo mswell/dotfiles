@@ -46,10 +46,12 @@ class DeliverSpecMetricsTest(unittest.TestCase):
             self.assertEqual(report["execution_usage"]["total_tokens"], 5 if count else None)
 
     def test_resumed_reservation_retains_execution_evidence(self):
-        reservation = dict(id="r", stage="correction_reservation", ticket="#1", attempt=1, revision="a")
+        reservation = dict(id="r", stage="correction_reservation", ticket="#1", attempt=1, revision="a",
+                           disposition="reserved")
         sample = dict(revision="a", input_tokens=4, output_tokens=1)
         for key, source in [("r", "r"), ("s", "s"), ("r", "alias")]:
-            completed = dict(reservation, id=key, executed=True, resulting_head="b", evidence="commit b")
+            completed = dict(reservation, id=key, executed=True, resulting_head="b", evidence="commit b",
+                             disposition="success")
             if source != key:
                 completed["duplicate_ids"] = [source]
             for entries in ([reservation, completed], [completed, reservation]):

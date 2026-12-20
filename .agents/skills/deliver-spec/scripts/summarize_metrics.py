@@ -474,6 +474,9 @@ def summarize_metrics(data):
 
         # Usage distinguishes separate evidence even when the legacy outcome is identical.
         reservation = clean_entry.get("stage") == "correction_reservation"
+        if reservation:
+            # Verdict, disposition and failure class can change as the same attempt completes.
+            semantic_key = semantic_key[:6]
         usage_key = (semantic_key, None if reservation else equivalence_key(clean_entry))
         # A resumed reservation can supply proof of execution after the first snapshot.
         if (reservation and usage_key in usage_events
