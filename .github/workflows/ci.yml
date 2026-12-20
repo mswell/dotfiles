@@ -102,30 +102,29 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Extract and validate URLs
+      - name: Load inventory and validate URLs
         run: |
-          # Extract URLs from scripts
-          grep -rh "https://" setup/ config/ | \
-            grep -oE 'https://[a-zA-Z0-9./?=_%:-]*' | \
-            sort -u > urls.txt
-
-          echo "Found $(wc -l < urls.txt) unique URLs"
-
-          # Test critical URLs (GitHub, SecLists, etc.)
+          source setup/lib/hacktools_inventory.sh
           critical_urls=(
             "https://github.com"
-            "https://raw.githubusercontent.com/danielmiessler/SecLists/master/README.md"
             "https://raw.githubusercontent.com/trickest/resolvers/main/README.md"
           )
+          for item in "${WORDLISTS[@]}"; do
+            IFS='|' read -r _ url <<< "$item"
+            critical_urls+=("$url")
+          done
 
+          echo "Checking ${#WORDLISTS[@]} wordlists and 2 other URLs"
+          failed=0
           for url in "${critical_urls[@]}"; do
-            if curl -sSf --head "$url" > /dev/null 2>&1; then
+            if curl -fsSL --head --retry 2 --max-time 20 -o /dev/null "$url"; then
               echo "✓ $url is accessible"
             else
-              echo "✗ $url is NOT accessible"
-              exit 1
+              echo "::error::Could not access $url"
+              failed=1
             fi
           done
+          exit "$failed"
 
   security-scan:
     name: Security Scanning
