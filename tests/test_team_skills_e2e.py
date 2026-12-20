@@ -318,6 +318,56 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
 
+    def tool_summary(self, artifact):
+        proc = self.run_installed("deliver-spec", "scripts/summarize_tool.py", str(artifact))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_installed_tool_summary(self):
+        for failed in ([], [3, 499]):
+            cases = [dict(id=f"case-{i}", status="fail" if i in failed else "pass",
+                          detail=f"private log {i}") for i in range(500)]
+            artifact = self.write_json("suite.json", dict(expected=500, state="complete", cases=cases))
+            summary = self.tool_summary(artifact)
+            full = json.loads(artifact.read_text())
+            self.assertEqual(summary["verdict"], "fail" if failed else "pass")
+            self.assertEqual(summary["passed"], 500 - len(failed))
+            self.assertEqual(summary["failed"], len(failed))
+            self.assertEqual(summary["failures"], [f"case-{i}" for i in failed])
+            self.assertIn("cases", summary["details"])
+            self.assertEqual([row["detail"] for row in full["cases"] if row["id"] in summary["failures"]],
+                             [f"private log {i}" for i in failed])
+            self.assertNotIn("private", json.dumps(summary))
+            self.assertLess(len(json.dumps(summary).encode()), len(json.dumps(full).encode()))
+
+    def test_installed_tool_summary_missing_proof(self):
+        artifact = self.consumer / "missing.json"
+        self.assertEqual(self.tool_summary(artifact)["verdict"], "inconclusive")
+        artifact.write_text('{"cases":[')
+        self.assertEqual(self.tool_summary(artifact)["verdict"], "inconclusive")
+        ok = dict(id="a", status="pass")
+        report = dict(expected=1, state="complete", cases=[ok])
+        for change in (dict(state="truncated"), dict(state="error"), dict(expected=2),
+                       dict(expected=True), dict(expected=2, cases=[ok, ok]),
+                       dict(cases=[dict(id="a", status="unknown")]), dict(cases=None)):
+            result = self.tool_summary(self.write_json("suite.json", {**report, **change}))
+            self.assertEqual(result["verdict"], "inconclusive", change)
+            self.assertFalse(result["complete"])
+        unnamed = dict(expected=2, state="complete", cases=[ok, dict(status="fail")])
+        result = self.tool_summary(self.write_json("suite.json", unnamed))
+        self.assertEqual(result["verdict"], "fail")
+        self.assertEqual(result["failures"], [{"index": 1}])
+        self.assertFalse(result["complete"])
+        duplicate = dict(expected=2, state="complete", cases=[ok, dict(id="a", status="fail")])
+        result = self.tool_summary(self.write_json("suite.json", duplicate))
+        self.assertEqual(result["failures"], ["a"])
+        self.assertFalse(result["complete"])
+        partial = dict(expected=2, state="error", cases=[dict(id="b", status="fail")])
+        result = self.tool_summary(self.write_json("suite.json", partial))
+        self.assertEqual(result["verdict"], "fail")
+        self.assertEqual(result["failures"], ["b"])
+        self.assertFalse(result["complete"])
+
     def test_installed_project_facts(self):
         validity = dict(revision="abc123", environment="clean-copy", scope="reports")
         discovery = {
