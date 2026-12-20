@@ -59,6 +59,13 @@ Use `bash install.sh --rex rollback` with the same destination to restore the or
 Rollback saves later edits to an adjacent `rex-edits-*` file and prints its path.
 Standalone commands leave tmux untouched and do not start Rex.
 
+In the local Rex client, press `Ctrl+a f`, type an FZF query and press Enter.
+Choose a session or path in the Rex list and press Enter to confirm or Esc to cancel.
+Submit an empty query to list everything and narrow your search if there are more than 2,000 results.
+The picker uses Python 3, FZF, open sessions and directories up to two levels under `~`, `~/Projects`, `~/Work` and `~/.config`.
+It also includes Zoxide history and Git worktrees of discovered repositories when those tools are available.
+Keep the generated name with its path identifier to resume the session after changing directories.
+
 Dev environment versions default to `mise latest` at install time. Pin when needed:
 ```bash
 PYTHON_VERSION=3.12.7 NODE_VERSION=22 PNPM_VERSION=10 ./setup/devenv_install.sh
