@@ -22,21 +22,24 @@ def summarize(report):
     complete = (report.get("state") == "complete" and type(expected) is int
                 and expected == len(cases) > 0)
     outcomes = {}
-    for row in cases:
+    unnamed = []
+    for index, row in enumerate(cases):
         name = row.get("id") if isinstance(row, dict) else None
         if not isinstance(name, str) or not name.strip():
             complete = False
+            if isinstance(row, dict) and row.get("status") == "fail":
+                unnamed.append({"index": index})
             continue
         status = row.get("status")
         if name in outcomes or status not in ("pass", "fail"):
             complete = False
         if status == "fail" or name not in outcomes:
             outcomes[name] = status
-    failures = [name for name, status in outcomes.items() if status == "fail"]
+    failures = [name for name, status in outcomes.items() if status == "fail"] + unnamed
     passed = sum(status == "pass" for status in outcomes.values())
     verdict = "fail" if failures else ("pass" if complete else "inconclusive")
     return dict(verdict=verdict, complete=complete, passed=passed, failed=len(failures),
-                failures=failures, details="Inspect cases by id in the authorized local input file.")
+                failures=failures, details="Inspect cases by id or zero-based index in the authorized local input file.")
 
 
 if __name__ == "__main__":
