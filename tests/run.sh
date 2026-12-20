@@ -5,6 +5,11 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &>/dev/null && pwd)
 cd "$ROOT"
 
 bash tests/test_shell_modules.sh
+if command -v zsh >/dev/null; then
+    python3 -c 'import subprocess; subprocess.run(["zsh", "-f", "tests/test_zsh_sessionizer.zsh"], check=True, timeout=30)'
+else
+    echo "Skipping Ctrl+f tests (requires zsh)"
+fi
 bash tests/test_rex_install.sh
 python3 tests/test_rex_keys.py
 bash tests/test_recon_pipeline.sh

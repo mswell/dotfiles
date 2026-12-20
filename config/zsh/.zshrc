@@ -57,7 +57,6 @@ export EDITOR='vim'
 zsh_setup_go_path
 
 [ -f "$HOME/Tools/gf/gf-completion.zsh" ] && source "$HOME/Tools/gf/gf-completion.zsh"
-bindkey -s ^f "tmux-sessionizer\n"
 
 zinit cdreplay -q
 
@@ -72,6 +71,21 @@ trap 'reload_theme' USR1
 
 # Keybindings
 bindkey -e
+if [[ -n ${REX_BLOCK:-} && -z ${TMUX:-} ]]; then
+    _rex_sessionizer() {
+        zle -I
+        if (( $+commands[rex] )); then
+            command rex --autostart=false do -s "$REX_BLOCK" -b "$REX_BLOCK" sessionizer
+        else
+            print -u2 'Rex CLI unavailable. Use Ctrl+a f in the Rex profile.'
+        fi
+        zle reset-prompt
+    }
+    zle -N _rex_sessionizer
+    bindkey '^f' _rex_sessionizer
+else
+    bindkey -s '^f' "tmux-sessionizer\n"
+fi
 bindkey '^p' history-search-backward
 bindkey '^n' history-search-forward
 bindkey '^[w' kill-region
