@@ -50,8 +50,14 @@ reload_theme() {
   zle && zle reset-prompt
 }
 
+# Resolve relative paths once, before the shell changes project directories.
+if [[ -n ${REX_BLOCK:-} ]]; then
+  _dotfiles_rex_profile="${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}"
+  _dotfiles_rex_profile="${_dotfiles_rex_profile:a}"
+fi
+
 rex_terminal_theme() {
-  local profile="${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}"
+  local profile="${_dotfiles_rex_profile:-}"
   [[ -n ${REX_BLOCK:-} && -z ${TMUX:-} && ${DOTFILES_REX:-1} == 1 ]] || return 0
   [[ -f $profile && -f ${profile:h}/.${profile:t}.dotfiles/rex-v1.sha256 ]] || return 0
   local theme_file="$HOME/.config/hypr/current-theme" theme=""

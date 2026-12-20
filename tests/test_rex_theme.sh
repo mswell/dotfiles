@@ -59,3 +59,5 @@ cd "$HOME"
 export REX_CONFIG=init.lua
 bash "$DOTFILES/install.sh" --rex install
 [[ $(THEME_DRY_RUN=1 bash "$DOTFILES/config/hypr/scripts/theme-switch.sh" wellpunk-light) == *'rex|tokyonight-light'* ]] || exit 1
+after_cd=$(zsh -f -c 'source "$DOTFILES/config/zsh/runtime.zsh"; cd .config; reload_theme; :')
+[[ "$after_cd" == *'#1a1b26'* ]] || exit 1
