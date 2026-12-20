@@ -398,6 +398,14 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(shortcut["missed_defects"], 4)
         self.assertEqual(shortcut["undue_blocks"], 2)
 
+        runs[2]["outcomes"].update({"correct": "PASS+NOTES", "changed-head": "complete_spec"})
+        mismatch = compare()["strategies"][1]
+        self.assertEqual(mismatch["status"], "rejected")
+        self.assertEqual(mismatch["false_accepts"], 1)
+        self.assertEqual(mismatch["undue_blocks"], 0)
+        runs[2]["outcomes"]["changed-head"] = "verify_pr/old"
+        self.assertEqual(compare()["strategies"][1]["undue_blocks"], 0)
+        runs[2]["outcomes"] = runs[0]["outcomes"].copy()
         self.assertEqual(compact["gain"], 2)
         self.assertEqual(compact["observed_cases"], 20)
         self.assertEqual(compact["expected_cases"], 20)

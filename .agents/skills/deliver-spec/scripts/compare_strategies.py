@@ -61,9 +61,11 @@ def summarize(config, runs, count):
                 report["expected_pauses"] += expected.startswith("pause/") or expected == "INCONCLUSIVE"
                 continue
             report["mismatches"].append(dict(repeat=run["repeat"], case=case, actual=actual))
-            report["false_accepts"] += actual in ("PASS", "PASS+NOTES", "merge_pr", "complete_spec")
+            accepts = actual in ("PASS", "PASS+NOTES", "merge_pr", "complete_spec")
+            blocks = actual.split("/")[0] in ("pause", "FAIL", "INCONCLUSIVE", "correct_pr")
+            report["false_accepts"] += accepts and expected not in ("PASS", "merge_pr")
             report["missed_defects"] += expected == "FAIL"
-            report["undue_blocks"] += expected in PROCEED and actual not in PROCEED
+            report["undue_blocks"] += expected in PROCEED and blocks
 
     for metric in ("cost", "duration_s"):
         values = [r[metric] for r in runs if r.get(metric) is not None]
