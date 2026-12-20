@@ -24,6 +24,14 @@ If you authored the implementation, hand the parent spec and target revision to 
    - For the A/B report scenario: select version `A` while `B` is latest, reopen the client in a fresh process, download through the real control and compare bytes/SHA-256 against independent reference `A`, then switch to `B`, reopen, download and compare against independent reference `B`.
    - Detect both fixed-`B` delivery and fixed-`A` delivery even when isolated component checks pass, and detect omitted parent criteria.
    - Missing or non-distinct independent references return `INCONCLUSIVE` with an explicit unlock condition.
+   - When the parent requires the same journey in multiple domains, run it through the public entry point in each required domain.
+     Choose inputs whose expected decisions distinguish the domains using independent rules or fixtures.
+     For example, with approval limits of 10 and 20, an amount of 15 must trigger review in the first domain and approval in the second.
+     Include an unchanged control such as 5, which both approve.
+     Where publication and rollback are in scope, exercise both in each domain and check the active version and the next decision after each change.
+     Record expected and observed results per domain, including the control.
+     A fixed route that contradicts a domain's expected result is a `FAIL`.
+     If the available cases cannot distinguish routing, return `INCONCLUSIVE` and identify the missing reference or input.
    - When a journey resumes from linked records, start with a valid pair and vary the identity on either side, then omit it on both sides.
      Replay conflicting duplicates in both orders and include a compatible legacy control.
      Check the resulting action, its destination and any remaining retry budget before and after lifting a blocker.
