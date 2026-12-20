@@ -58,6 +58,37 @@ class DeliverSpecTransversalAcceptanceTest(unittest.TestCase):
         })
         return snap
 
+    def local_candidate(self):
+        snap = self.load_fixture("candidate-ab-journey.json")
+        snap["tickets"][1]["candidate_impact"] = {
+            "kind": "local", "reason": "Change report selector",
+            "independent": {"audit": "Audit reader uses separate storage"},
+        }
+        journeys = snap["transversal_acceptance"]["journeys"]
+        journeys[0]["criteria"] = [row["key"] for row in json.loads(SPEC_MAP.read_text())["criteria"]]
+        journeys.append({"id": "audit", "criteria": ["audit-log-records-download"],
+                         "completing_ticket": "#89"})
+        return snap
+
+    def test_candidate_impact_and_deferral(self):
+        snap = self.local_candidate()
+        def plan():
+            return json.loads(self.run_planner(self.write_snapshot(snap)).stdout)
+
+        local = plan()
+        self.assertEqual(local["journeys"], ["J-AB-REPORT"])
+        self.assertIn("selector", local["candidate_scope"]["J-AB-REPORT"]["reason"])
+        self.assertIn("storage", local["candidate_scope"]["audit"]["reason"])
+        for kind in ("shared", "unknown", None):
+            snap["tickets"][1]["candidate_impact"]["kind"] = kind
+            self.assertCountEqual(plan()["journeys"], ["J-AB-REPORT", "audit"])
+        for journey in snap["transversal_acceptance"]["journeys"]:
+            journey["candidate_exercisable"] = False
+        deferred = plan()
+        self.assertEqual(deferred["action"], "merge_pr")
+        self.assertEqual(deferred["acceptance_status"], "pending")
+        self.assertEqual(deferred["candidate_scope"]["audit"]["status"], "deferred")
+
     # --- AC1: Pre-integration candidate PR transversal verification ---
 
     def test_ac1_dispatches_candidate_verify_spec_for_completing_pr(self):

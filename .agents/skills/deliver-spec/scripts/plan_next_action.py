@@ -119,6 +119,37 @@ def validate_snapshot(snapshot):
     return errors
 
 
+def candidate_scope(ticket, journeys):
+    impact = ticket.get("candidate_impact")
+    impact = impact if isinstance(impact, dict) else {}
+    reason = impact.get("reason")
+    independent = impact.get("independent")
+    local = impact.get("kind") == "local" and is_nonempty_str(reason)
+    legacy_pending = "candidate_impact" not in ticket and not any(
+        j.get("completing_ticket") == ticket["id"] for j in journeys
+    )
+    scope = {}
+    for journey in sorted(journeys, key=lambda j: natural_key(j["id"])):
+        jid = journey["id"]
+        exclusion = independent.get(jid) if isinstance(independent, dict) else None
+        if journey.get("candidate_exercisable") is False:
+            status, why = "deferred", "Unavailable on candidate, required on final_base"
+        elif legacy_pending:
+            status, why = "deferred", "Legacy snapshot, no journey completed by this ticket"
+        elif local and journey.get("completing_ticket") != ticket["id"] and is_nonempty_str(exclusion):
+            status, why = "excluded", exclusion
+        elif local:
+            status = "included"
+            why = reason if journey.get("completing_ticket") == ticket["id"] else "Independence unproven"
+        else:
+            status = "included"
+            why = "Shared contract" if impact.get("kind") == "shared" else "Uncertain impact"
+            if is_nonempty_str(reason):
+                why += f" ({reason})"
+        scope[jid] = {"status": status, "reason": why, "criteria": sorted(journey.get("criteria", []))}
+    return scope
+
+
 def build_decision(
     snapshot,
     action,
@@ -158,7 +189,21 @@ def build_decision(
     else:
         reflection_action = "none"
 
+    scope_fields = {}
+    inventory = (snapshot.get("transversal_acceptance") or {}).get("journeys", [])
+    if inventory and pr and head and ticket:
+        owner = next(t for t in snapshot["tickets"] if t["id"] == ticket)
+        scope = candidate_scope(owner, inventory)
+        if action == "verify_spec_candidate":
+            for jid, entry in scope.items():
+                if entry["status"] == "included" and jid not in journeys:
+                    entry.update(status="covered", reason="Current isolated candidate evidence")
+        scope_fields = {
+            "candidate_scope": scope,
+            "base_head": (snapshot.get("local_state") or {}).get("base_head"),
+        }
     return {
+        **scope_fields,
         "spec": snapshot["spec"],
         "target_base": snapshot["target_base"],
         "mode": "read_only",
@@ -548,11 +593,8 @@ def candidate_failure_attributable(record):
 def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, transversal, current_base_head):
     """Evaluate pre-integration candidate verify-spec requirements for an open PR."""
     tid = ticket["id"]
-    affected = [
-        j
-        for j in transversal["journeys"]
-        if j.get("completing_ticket") == tid and j.get("candidate_exercisable", True) is True
-    ]
+    scope = candidate_scope(ticket, transversal["journeys"])
+    affected = [j for j in transversal["journeys"] if scope[j["id"]]["status"] == "included"]
     if not affected:
         return None
 
@@ -1894,6 +1936,8 @@ def format_human(decision):
         lines.append(f"pause_target: {decision['pause_target']}")
     if decision["journeys"]:
         lines.append(f"journeys: {', '.join(decision['journeys'])}")
+    for jid, entry in decision.get("candidate_scope", {}).items():
+        lines.append(f"{jid} {entry['status']}: {entry['reason']}")
     if decision["next_attempt"] is not None:
         lines.append(f"next_attempt: {decision['next_attempt']}")
     lines.append(f"reason: {decision['reason']}")

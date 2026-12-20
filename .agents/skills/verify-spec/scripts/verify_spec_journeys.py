@@ -748,6 +748,36 @@ def emit(payload: dict, as_json: bool) -> int:
     return 2
 
 
+def candidate_selection(path, spec_map, head, base):
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(plan, dict) or plan.get("action") != "verify_spec_candidate"
+            or plan.get("spec") != spec_map.get("spec") or not non_empty_str(base)
+            or plan.get("head") != head or plan.get("base_head") != base):
+        raise ValueError("Candidate plan does not match the parent, head and current base")
+    inventory = {}
+    for row in spec_map["criteria"]:
+        jid = row.get("journey_id")
+        if not non_empty_str(jid):
+            raise ValueError("Every parent criterion needs a journey_id for scoped verification")
+        inventory.setdefault(jid, []).append(row["key"])
+    scope = plan.get("candidate_scope")
+    if not isinstance(scope, dict) or scope.keys() != inventory.keys():
+        raise ValueError("Candidate plan must account for every parent journey")
+    for jid, keys in inventory.items():
+        entry = scope[jid]
+        if (not isinstance(entry, dict) or not non_empty_str(entry.get("reason"))
+                or entry.get("status") not in ("included", "deferred", "excluded", "covered")
+                or entry.get("criteria") != sorted(keys)):
+            raise ValueError(f"Invalid candidate impact or criteria for {jid}")
+    selected = plan.get("journeys")
+    included = [jid for jid, entry in scope.items() if entry["status"] == "included"]
+    if (not isinstance(selected, list) or not selected or not all(map(non_empty_str, selected))
+            or sorted(selected) != sorted(included)):
+        raise ValueError("Expected an explicit dispatch of included journeys")
+    rows = [row for row in spec_map["criteria"] if row["journey_id"] in selected]
+    return rows, scope
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--spec-map", type=Path, default=DEFAULT_SPEC_MAP)
@@ -755,6 +785,8 @@ def main(argv=None) -> int:
     parser.add_argument("--reference-dir", type=Path, default=DEFAULT_REFERENCE_DIR)
     parser.add_argument("--variant", choices=("correct", "fixed-b", "fixed-a"), default="correct")
     parser.add_argument("--revision-kind", choices=("candidate", "final_base"), default="final_base")
+    parser.add_argument("--candidate-plan", type=Path)
+    parser.add_argument("--base-head", default="")
     parser.add_argument("--evaluated-revision", default="")
     parser.add_argument("--evidence-revision", default=None)
     parser.add_argument(
@@ -786,6 +818,13 @@ def main(argv=None) -> int:
     }
 
     spec_map, spec_error = load_spec_map(args.spec_map)
+    scope = None
+    if spec_error is None and args.revision_kind == "candidate" and args.candidate_plan:
+        try:
+            rows, scope = candidate_selection(args.candidate_plan, spec_map, evaluated_revision, args.base_head)
+            spec_map = {**spec_map, "criteria": rows}
+        except (OSError, ValueError) as exc:
+            spec_error = (str(exc), "Refresh the plan and independent parent inventory at the current head and base.")
     if spec_error is not None:
         reason, unlock = spec_error
         return emit(
@@ -978,28 +1017,31 @@ def main(argv=None) -> int:
         "gaps": visual_coverage["gaps"],
     }
 
-    return emit(
-        build_base_payload(
-            verdict=verdict,
-            verdict_valid=verdict_valid,
-            spec_id=spec_id,
-            revision_kind=args.revision_kind,
-            evaluated_revision=evaluated_revision,
-            evidence_revision=evidence_revision,
-            integration_status=integration_status,
-            isolated_components_ok=isolated_ok,
-            integrated_journey_ok=integrated_ok,
-            criteria=criteria_results,
-            omitted_criteria=omitted_criteria,
-            visual_coverage=visual_summary,
-            notes=notes,
-            reason=reason,
-            unlock_condition=unlock_condition,
-            references=serialize_references(references),
-            isolated_component_checks=journey["component_checks"],
-        ),
-        args.json,
+    if scope and verdict.startswith("PASS"):
+        reason = "Dispatched candidate journeys passed. Full final_base acceptance remains pending."
+    payload = build_base_payload(
+        verdict=verdict,
+        verdict_valid=verdict_valid,
+        spec_id=spec_id,
+        revision_kind=args.revision_kind,
+        evaluated_revision=evaluated_revision,
+        evidence_revision=evidence_revision,
+        integration_status=integration_status,
+        isolated_components_ok=isolated_ok,
+        integrated_journey_ok=integrated_ok,
+        criteria=criteria_results,
+        omitted_criteria=omitted_criteria,
+        visual_coverage=visual_summary,
+        notes=notes,
+        reason=reason,
+        unlock_condition=unlock_condition,
+        references=serialize_references(references),
+        isolated_component_checks=journey["component_checks"],
     )
+    if scope:
+        payload["candidate_scope"] = scope
+        payload["revision"]["base_head"] = args.base_head
+    return emit(payload, args.json)
 
 
 if __name__ == "__main__":
