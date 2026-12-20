@@ -277,7 +277,7 @@ for match in re.finditer(r"""(?i)(?:^|[\s<("'\[=`])(https?://[^\s<>"`]+)""", sys
     if match[0].startswith("'") and url.endswith("'"):
         url = url[:-1]
     for left, right in ("()", "[]"):
-        if url.endswith(right) and url.count(right) > url.count(left):
+        if match[0].startswith(left) and url.endswith(right) and url.count(right) > url.count(left):
             url = url[:-1]
     try:
         parts = urlsplit(url)

@@ -48,6 +48,10 @@ rex.ui.input = function() return rex.args.query, "cancelled" end
         self.fail("Focus did not return")
 
     def test_float(self):
+        self.rx("split", *self.target, "--shell=none", "--", "/bin/cat")
+        self.block = self.focus()
+        self.assertNotEqual(self.block, self.target[-1])
+        self.target[-1] = self.block
         self.launch("space")
         self.dismiss("ctrl+d")
 
@@ -81,7 +85,10 @@ rex.ui.input = function() return rex.args.query, "cancelled" end
     def test_links(self):
         self.stub("open", "exit 0")
         url = "https://example.test/O'Reilly/a(b)?x=1&y=$HOME#section,"
-        self.rx("send", *self.target, "--", "ftp://bad https:///bad http://first.test " + "URL=" + url + " 'http://quoted.test'\n" + "line\n" * 100)
+        history = ("ftp://bad https:///bad http://first.test URL=" + url +
+                   " 'http://quoted.test' `http://code.test` " +
+                   '"https://example.test/a)"\n' + "line\n" * 100)
+        self.rx("send", *self.target, "--", history)
         for _ in range(80):
             if "line" in self.rx("capture", *self.target, "--trim"):
                 break
@@ -92,8 +99,9 @@ rex.ui.input = function() return rex.args.query, "cancelled" end
         self.assertFalse(args.exists())
         self.launch("u", choice=url)
         self.assertEqual(args.read_text().splitlines(), [url])
-        self.launch("u", choice="http://quoted.test")
-        self.assertEqual(args.read_text().splitlines(), ["http://quoted.test"])
+        for link in ["http://quoted.test", "http://code.test", "https://example.test/a)"]:
+            self.launch("u", choice=link)
+            self.assertEqual(args.read_text().splitlines(), [link])
         self.stub("open", "exit 1")
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.launch("u", choice=url)
