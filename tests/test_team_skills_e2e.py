@@ -359,6 +359,9 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(review["total_tokens"], 120)
         self.assertIsNone(verification["input_tokens"])
         self.assertEqual(verification["unknown"]["input_tokens"], "missing")
+        case["comments"].append(dict(case["comments"][0], id="retry"))
+        _, resumed = replay({"local_usage": {"retry": sample}})
+        self.assertEqual(resumed, usage)
         for private in ("transcript.jsonl", "12345678-1111-1111-1111-123456789abc"):
             _, filtered = replay({"local_usage": {"123": dict(sample, model=private)}})
             self.assertNotIn(private, json.dumps(filtered))

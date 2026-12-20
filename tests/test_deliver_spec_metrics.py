@@ -65,8 +65,9 @@ class DeliverSpecMetricsTest(unittest.TestCase):
 
     def test_local_usage_limits_and_private_fields(self):
         data = self.load_fixture("three-tickets-interrupted-reservation-partial-window.json")
+        data["entries"].append(dict(data["entries"][0], id="retry"))
         data["local_usage"] = {
-            "v-90-1": dict(revision="rev-90-a", model="/home/private-user", source="private-user",
+            "retry": dict(revision="rev-90-a", model="/home/private-user", source="private-user",
                            raw_log="private-user", duration_ms=False, input_tokens=10,
                            cached_input_tokens=11, output_tokens=0),
             "v-91-1": dict(revision="older", input_tokens=40),

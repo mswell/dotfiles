@@ -372,7 +372,7 @@ def summarize_metrics(data):
     # Filter attributable entries and deduplicate across restarts
     ignored_unattributed = 0
     seen_entry_ids = set()
-    seen_entry_semantics = set()
+    seen_entry_semantics = {}
     unique_entries = []
     dossier_duplicates_removed = 0
 
@@ -398,12 +398,18 @@ def summarize_metrics(data):
         )
 
         if (entry_id and entry_id in seen_entry_ids) or semantic_key in seen_entry_semantics:
+            if semantic_key in seen_entry_semantics and entry_id not in seen_entry_ids:
+                original = seen_entry_semantics[semantic_key]
+                aliases = original.get("duplicate_ids")
+                if not isinstance(aliases, list):
+                    original["duplicate_ids"] = []
+                original["duplicate_ids"].append(clean_entry.get("id"))
             dossier_duplicates_removed += 1
             continue
 
         if entry_id:
             seen_entry_ids.add(entry_id)
-        seen_entry_semantics.add(semantic_key)
+        seen_entry_semantics[semantic_key] = clean_entry
         unique_entries.append(clean_entry)
 
         tid = as_clean_str(clean_entry.get("ticket"))

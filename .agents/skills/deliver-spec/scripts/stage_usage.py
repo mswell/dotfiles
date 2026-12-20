@@ -23,15 +23,20 @@ def stage_usage(entries, samples, ticket=None):
     samples = samples if isinstance(samples, dict) else {}
     rows = []
     for entry in entries:
-        event = entry.get("id")
-        sample = samples.get(str(event)) if type(event) in (str, int) else None
+        aliases = entry.get("duplicate_ids")
+        events = [entry.get("id")] + (aliases if isinstance(aliases, list) else [])
+        candidates = [samples[str(key)] for key in events
+                      if type(key) in (str, int) and isinstance(samples.get(str(key)), dict)]
         revision = entry.get("revision") or entry.get("head")
         stage = entry.get("stage")
         row = {"stage": stage if isinstance(stage, str) and re.fullmatch(r"[a-z_]{1,64}", stage) else None, "unknown": {}}
         reason = "missing"
-        if not isinstance(sample, dict):
+        matches = [item for item in candidates if item.get("revision") == revision]
+        sample = matches[0] if matches else {}
+        if matches and any(item != sample for item in matches):
             sample = {}
-        elif not label(revision) or sample.get("revision") != revision:
+            reason = "conflicting_samples"
+        elif candidates and (not label(revision) or not matches):
             sample = {}
             reason = "unverified_revision"
         elif sample.get("counter", "incremental") != "incremental" or sample.get("scope", "exclusive") != "exclusive":
