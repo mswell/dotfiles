@@ -19,6 +19,8 @@ This project offers a complete solution for setting up development environments,
 
 ## 🚀 Installation
 
+For agent skills only, skip the system setup and go to [Team skills](#team-skills).
+
 ### Prerequisites
 - Linux system (Ubuntu 20.04+, Arch Linux)
 - Git
@@ -33,6 +35,20 @@ cd dotfiles
 ./install.sh
 ```
 
+## Team skills
+
+From the target project, run the interactive installer with Node.js, npm and Bash available.
+
+```sh
+npx github:mswell/dotfiles
+```
+
+Use [`prepare-issue`](.agents/skills/prepare-issue/SKILL.md) to define the work.
+For one issue, install [`deliver-issue`](.agents/skills/deliver-issue/SKILL.md) with [`team-code-review`](.agents/skills/team-code-review/SKILL.md).
+For a multi-ticket spec, also select [`deliver-spec`](.agents/skills/deliver-spec/SKILL.md), [`verify-pr`](.agents/skills/verify-pr/SKILL.md) for individual PRs and [`verify-spec`](.agents/skills/verify-spec/SKILL.md) for end-to-end acceptance.
+
+See the [team skills guide](README.md#team-skills) for installation choices and [example prompts for Codex and Pi](README.md#try-a-local-delivery-or-verify-a-change).
+
 ## 📊 Installation Menu
 
 The `install.sh` script offers 8 main options:
@@ -45,7 +61,7 @@ The `install.sh` script offers 8 main options:
 | **[4] Install Hacktools** | Pentest/security tools | Security testing, CTF |
 | **[5] Install Dev Environment** | Python + Node.js + pnpm via mise | Development environment |
 | **[6] Archlinux WSL** | Arch Linux on Windows Subsystem | WSL, cross-platform development |
-| **[7] Claude for Bug Bounty** | Skills + Agents + Caido AI | AI-assisted bug bounty |
+| **[7] Claude for Bug Bounty** | [Separate skill set](setup/install_skills.sh) for Claude Code and Pi | AI-assisted bug bounty |
 | **[8] macOS Setup** | macOS environment setup | macOS |
 
 ### Optional Rex profile on macOS
