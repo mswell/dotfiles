@@ -12,7 +12,8 @@ import unittest
 
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("rex"), "requires Rex for Mac")
-class RexKeys(unittest.TestCase):
+class RexCase(unittest.TestCase):
+    isolated_path = False
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)
@@ -21,8 +22,10 @@ class RexKeys(unittest.TestCase):
         socket = str(home / "rex.sock")
         env = dict(HOME=str(home), PATH=os.environ["PATH"], DOTFILES=os.getcwd())
         subprocess.run(["bash", "install.sh", "--rex", "install"], env=env, check=True)
+        if self.isolated_path:
+            env["PATH"] = "/usr/bin:/bin"
         server = subprocess.Popen([
-            "rex", "server", "run", "--listen", socket, "--restore=false",
+            shutil.which("rex"), "server", "run", "--listen", socket, "--restore=false",
             "--state-dir", str(home / "state"), "--config", str(profile), "--log-level", "error",
         ], env=env)
         self.addCleanup(server.wait)
@@ -33,10 +36,10 @@ class RexKeys(unittest.TestCase):
             time.sleep(.03)
         self.home = home.resolve()
         self.env = env
-        self.cli = ["rex", "-S", socket, "--autostart=false"]
+        self.cli = [shutil.which("rex"), "-S", socket, "--autostart=false"]
         self.profile = profile
         result = json.loads(subprocess.check_output(
-            ["rex", "-S", socket, "--autostart=false", "keymap", "--json"], env=env))
+            [shutil.which("rex"), "-S", socket, "--autostart=false", "keymap", "--json"], env=env))
         self.assertEqual(result["diagnostics"], [])
         self.bindings = {}
         for binding in result["bindings"]:
@@ -46,6 +49,83 @@ class RexKeys(unittest.TestCase):
     def rx(self, *args, script=None):
         return subprocess.check_output(self.cli + list(args), env=self.env, input=script, text=True)
 
+
+class RexAgents(RexCase):
+    isolated_path = True
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.home / "work ' $(touch surprise); $USER"
+        self.project.mkdir()
+        initial = json.loads(self.rx("new", "source", "-c", str(self.project),
+                                     "--json", "--shell=none", "--", "/bin/cat"))
+        self.session = initial["session_id"]
+        self.block = initial["initial_windows"][0]["block_ids"][0]
+        self.target = ["-s", self.session, "-b", self.block]
+        self.rx("split", *self.target, "-c", "/", "--shell=none", "--", "/bin/cat")
+        self.bin = self.home / ".local/bin"
+        self.bin.mkdir(parents=True)
+
+    def stub(self, name):
+        path = self.bin / name
+        path.write_text('#!/bin/sh\necho "${0##*/} $# $REX_BLOCK"\npwd -P\nexec /bin/cat\n')
+        path.chmod(0o700)
+
+    def windows(self):
+        return json.loads(self.rx("session", "inspect", self.session, "--json"))["windows"]
+
+    def launch(self, key, name=None):
+        action, args = self.bindings[None, "ctrl+a>shift+" + key]
+        self.assertEqual(args, {})
+        if key != "p":
+            return self.rx("do", *self.target, action)
+        # Simulate only the native dialog in the installed profile.
+        script = 'rex.ui.input = function() return rex.args.name, "cancelled" end\n'
+        return self.rx("do", *self.target, "-", "--action", action, "--args",
+                       json.dumps({"name": name} if name else {}), script=script + self.profile.read_text())
+
+    def test_abort(self):
+        before = self.windows()
+        self.launch("p")
+        self.assertEqual(self.windows(), before)
+        for reason in ("pi", "Diretório"):
+            with self.subTest(reason=reason):
+                if reason == "pi":
+                    (self.bin / "pi").touch()  # present but not executable
+                else:
+                    self.stub("pi")
+                    self.project.rmdir()
+                action, _ = self.bindings[None, "ctrl+a>shift+a"]
+                result = subprocess.run(self.cli + ["do", *self.target, action],
+                                        env=self.env, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(self.windows(), before)
+
+    def test_launch(self):
+        self.stub("pi")
+        self.stub("codex")
+        for key, program, name in [("a", "pi", None), ("p", "pi", "a ' $(touch surprise); $USER"),
+                                   ("c", "codex", None)]:
+            with self.subTest(key=key):
+                count = len(self.windows())
+                self.launch(key, name)
+                windows = self.windows()
+                self.assertEqual(len(windows), count + 1)
+                window = windows[-1]
+                if name:
+                    self.assertEqual(window["label"], name)
+                block = window["focused_block_id"]
+                for _ in range(100):
+                    lines = self.rx("capture", "-s", self.session, "-b", block, "--trim", "--unwrap").splitlines()
+                    if len(lines) >= 2:
+                        break
+                    time.sleep(.03)
+                self.assertEqual(lines, [f"{program} 0 {block}", str(self.project)])
+                self.assertFalse(list(self.home.rglob("surprise")))
+
+
+class RexKeys(RexCase):
     def choose(self, query, path="", cancel=False, client="client:test", remote=False):
         # Drive the installed action in Rex's Lua VM with a simulated Mac UI.
         # All session calls still use the disposable server.
