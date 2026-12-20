@@ -162,3 +162,45 @@ end
 
 rex.action{name = "zsh_sessionizer", title = "Buscar no Zsh", run = zsh_sessionizer}
 rex.bind("ctrl+f", "zsh_sessionizer")
+
+-- Snapshot the invoking pane before the dialog can change focus.
+local function agent(ctx, program, label, ask)
+  if ctx.server or not ctx.session_id or not ctx.block_id then
+    error("Selecione um painel local do Rex", 0)
+  end
+  local process = assert(rex.block.call("com.superlogical.terminal", "process", {}))
+  local cwd = process.foreground and process.foreground.cwd
+  if not cwd or cwd:sub(1, 1) ~= "/" then error("Diretório do painel desconhecido", 0) end
+  if ask then
+    local name, reason, detail = rex.ui.input{title = "Nome da aba do Pi"}
+    if not name and reason == "cancelled" then return end
+    label = assert(name, detail or reason)
+    if not label:match("%S") then return end
+  end
+  -- Rex silently falls back to HOME for an invalid cwd. Check before creating
+  -- the tab and resolve the program on the server, including local installs.
+  local probe = assert(rex.exec({"/bin/sh", "-c", [[
+    test -d "$1" && test -x "$1" || exit 2
+    PATH="$HOME/.local/bin:$PATH"
+    command -v "$2"
+  ]], "agent", cwd, program}))
+  if probe.code == 2 then error("Diretório indisponível: " .. cwd, 0) end
+  local path = probe.stdout:gsub("\n$", "")
+  if not probe.ok or path:sub(1, 1) ~= "/" then
+    error("Instale " .. program .. " em ~/.local/bin ou no PATH do Rex", 0)
+  end
+  local layout = rex.layout.block{
+    flavor = "com.superlogical.terminal.shell",
+    options = {cwd = cwd, command = {path}},
+  }
+  assert(rex.call("session.new_window", {
+    session_id = ctx.session_id, window_label = label, layout = layout,
+  }))
+end
+
+rex.action{name = "pi", title = "Abrir Pi", run = function(ctx) agent(ctx, "pi", "Pi") end}
+rex.action{name = "pi_named", title = "Nomear e abrir Pi", run = function(ctx) agent(ctx, "pi", "Pi", true) end}
+rex.action{name = "codex", title = "Abrir Codex", run = function(ctx) agent(ctx, "codex", "Codex") end}
+rex.bind(prefix .. "shift+a", "pi")
+rex.bind(prefix .. "shift+p", "pi_named")
+rex.bind(prefix .. "shift+c", "codex")
