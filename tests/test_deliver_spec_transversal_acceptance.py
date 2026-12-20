@@ -70,6 +70,22 @@ class DeliverSpecTransversalAcceptanceTest(unittest.TestCase):
                          "completing_ticket": "#89"})
         return snap
 
+    def test_reclassification_cannot_hide_current_candidate_failure(self):
+        snap = self.local_candidate()
+        ticket = snap["tickets"][1]
+        passed = self.candidate_snapshot("PASS")["tickets"][1]["comments"][-1]
+        passed["criteria_verified"] = snap["transversal_acceptance"]["journeys"][0]["criteria"]
+        failure = dict(passed, id="audit-failure", journeys=["audit"], verdict="FAIL",
+                       criteria_verified=["audit-log-records-download"], attributable_to_open_pr=True)
+        ticket["comments"].extend([passed, failure])
+        for exercisable in (True, False):
+            for journey in snap["transversal_acceptance"]["journeys"]:
+                journey["candidate_exercisable"] = exercisable
+            result = json.loads(self.run_planner(self.write_snapshot(snap)).stdout)
+            self.assertEqual(result["action"], "correct_pr")
+        failure["base_head"] = "obsolete"
+        self.assertEqual(json.loads(self.run_planner(self.write_snapshot(snap)).stdout)["action"], "merge_pr")
+
     def test_candidate_impact_and_deferral(self):
         snap = self.local_candidate()
         def plan():

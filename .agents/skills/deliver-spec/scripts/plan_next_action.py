@@ -595,7 +595,13 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
     tid = ticket["id"]
     scope = candidate_scope(ticket, transversal["journeys"])
     affected = [j for j in transversal["journeys"] if scope[j["id"]]["status"] == "included"]
-    if not affected:
+    # Narrow new work only. Current blockers remain binding across scope changes.
+    candidate_records = [
+        c for c in transversal["spec_verifications"]
+        if c.get("revision_kind") == "candidate" and c.get("pr") == pr_id
+        and c.get("ticket") in (None, tid)
+    ]
+    if not affected and not candidate_records:
         return None
 
     affected_ids = sorted([j["id"] for j in affected], key=natural_key)
@@ -623,19 +629,6 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
             journeys=affected_ids,
         )
 
-    candidate_records = []
-    for c in transversal["spec_verifications"]:
-        if (
-            c.get("revision_kind") != "candidate"
-            or c.get("pr") != pr_id
-            or c.get("ticket") not in (None, tid)
-        ):
-            continue
-        rec_journeys = safe_str_list(c.get("journeys"))
-        if rec_journeys and not (set(rec_journeys) & affected_id_set):
-            continue
-        candidate_records.append(c)
-
     fresh_records = []
     had_stale = False
     for c in candidate_records:
@@ -648,6 +641,8 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
             continue
         fresh_records.append(c)
 
+    if not fresh_records and not affected:
+        return None
     if not fresh_records:
         reason = (
             "candidate_spec_evidence_invalidated"
@@ -800,6 +795,12 @@ def evaluate_candidate_spec_verification(snapshot, ticket, pr_id, pr_head, rec, 
             reproduction=repro,
         )
 
+    if not affected:
+        return None
+    fresh_records = [
+        c for c in fresh_records if not safe_str_list(c.get("journeys"))
+        or affected_id_set.intersection(safe_str_list(c.get("journeys")))
+    ]
     # Verdict is PASS or nonblocking PASS+NOTES: confirm all affected journeys and criteria are covered.
     covered_journeys = {j for c in fresh_records for j in safe_str_list(c.get("journeys"))}
     covered_criteria = {cr for c in fresh_records for cr in safe_str_list(c.get("criteria_verified"))}

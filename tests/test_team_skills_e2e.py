@@ -361,6 +361,25 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         final = verify("final_base", "base1", "base1")
         self.assertEqual(final["verdict"], "FAIL")
         self.assertEqual(final["omitted_criteria"], ["audit-log-records-download"])
+        # Model an independent switch control that regresses only after integration.
+        gh.journeys[0]["criteria"].remove("switch-version-b")
+        gh.journeys.append({"id": "switch", "criteria": ["switch-version-b"],
+                            "completing_ticket": "#202"})
+        gh.tickets["#201"]["candidate_impact"]["independent"]["switch"] = "Separate switch control"
+        for row in parent["criteria"]:
+            if row["key"] == "switch-version-b":
+                row["journey_id"] = "switch"
+        self.write_json("parent.json", parent)
+        self.write_json("plan.json", self.plan_next(gh, "snapshot.json"))
+        scoped = verify("candidate", "h1", "base0")
+        self.assertEqual(scoped["verdict"], "PASS")
+        self.assertNotIn("switch-version-b", [row["key"] for row in scoped["criteria"]])
+        final = verify("final_base", "base1", "base1", "fixed-a")
+        self.assertEqual(final["verdict"], "FAIL")
+        self.assertEqual(final["omitted_criteria"], ["audit-log-records-download"])
+        switch = next(row for row in final["criteria"] if row["key"] == "switch-version-b")
+        self.assertEqual(switch["verdict"], "FAIL")
+
         gh.tickets["#201"]["candidate_impact"]["kind"] = "shared"
         self.write_json("plan.json", self.plan_next(gh, "snapshot.json"))
         self.assertEqual(verify("candidate", "h1", "base0")["verdict"], "FAIL")
