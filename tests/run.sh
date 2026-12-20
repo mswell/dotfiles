@@ -6,6 +6,7 @@ cd "$ROOT"
 
 bash tests/test_shell_modules.sh
 bash tests/test_rex_install.sh
+python3 tests/test_rex_keys.py
 bash tests/test_recon_pipeline.sh
 python3 -m unittest tests/test_mongodb_core.py
 python3 tests/test_install_team_skills.py
