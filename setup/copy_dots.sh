@@ -14,7 +14,7 @@ CONFIG_DIR="${CONFIG_DIR:-$HOME/.config}"
 export CONFIG_DIR
 
 printf '%s\n' "${yellow}[+] Installing dotfiles from manifest${reset}"
-dotfiles_apply_manifest
+dotfiles_apply_manifest || exit 1
 
 # Re-apply the current theme so all components reload from the freshly synced files.
 # On first install no current-theme file exists yet; fall back to the configured default.

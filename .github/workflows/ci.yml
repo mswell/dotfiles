@@ -114,8 +114,8 @@ jobs:
           # Test critical URLs (GitHub, SecLists, etc.)
           critical_urls=(
             "https://github.com"
-            "https://raw.githubusercontent.com/danielmiessler/SecLists"
-            "https://raw.githubusercontent.com/trickest/resolvers"
+            "https://raw.githubusercontent.com/danielmiessler/SecLists/master/README.md"
+            "https://raw.githubusercontent.com/trickest/resolvers/main/README.md"
           )
 
           for url in "${critical_urls[@]}"; do

@@ -24,6 +24,17 @@ cd dotfiles
 ./install.sh
 ```
 
+### Rex opcional no macOS
+
+Com Python 3 disponível, use `bash install.sh --rex preview` para ver o plano e o destino sem escrever arquivos.
+Use `bash install.sh --rex install` para instalar apenas o perfil Lua ou escolha a opção 8 com `DOTFILES_REX=1 bash install.sh` para incluí-lo na instalação completa.
+O perfil inicial mantém os atalhos padrão e pode ser validado com `rex config check` se o Rex estiver instalado.
+O destino padrão é `~/.config/rex/init.lua`, respeitando `XDG_CONFIG_HOME` e, com prioridade, `REX_CONFIG`.
+Se houver conflito, revise o arquivo antes de usar `bash install.sh --rex replace`, que guarda o original na pasta oculta adjacente `.init.lua.dotfiles`.
+Use `bash install.sh --rex rollback` com o mesmo destino para restaurar o original ou remover o perfil novo.
+A reversão salva edições posteriores em um arquivo vizinho `rex-edits-*` e imprime o caminho.
+Os comandos isolados não iniciam o Rex nem alteram o tmux.
+
 ## Team skills
 
 Run this from the project where you want the skills, with Node.js, npm, and Bash available.

@@ -5,6 +5,18 @@ export EDITOR='vim'
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
 export DOTFILES=$SCRIPT_DIR
 
+# Keep the standalone profile independent of logging, preflight and theme reloads.
+if [[ "${1:-}" == --rex ]]; then
+    source "$DOTFILES/setup/lib/dotfiles_manifest.sh"
+    if [[ "${2:-preview}" == preview ]]; then
+        source "$DOTFILES/setup/lib/setup_plans.sh"
+        DOTFILES_REX=1 setup_plan_print 8
+    else
+        dotfiles_rex "$2"
+    fi
+    exit
+fi
+
 # Set TERM if not defined (for Docker/minimal environments)
 export TERM="${TERM:-xterm}"
 
