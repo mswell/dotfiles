@@ -1048,7 +1048,10 @@ def format_human_summary(report):
                          f"{event['kind']} {event['journey_id']} {event['impact']} ({event['evidence']})")
     runs = report["execution_usage"]
     lines.append(f"Executions {runs['executions']}, reservations {runs['reservations']}, "
-                 f"tokens {runs['total_tokens']} (coverage {runs['token_coverage']}), "
+                 f"tree tokens {runs['total_tokens']} (attributed {runs['attributed_tokens']}, "
+                 f"unattributed {runs['unattributed_tokens']}, coverage {runs['token_coverage']}), "
+                 f"counted tokens {runs['counted_tokens']}, by stage {runs['stage_tokens']}, "
+                 f"excluded {runs['excluded']}, "
                  f"wall_ms {runs['wall_ms']}, observed_ms {runs['observed_ms']}, "
                  f"activity_ms {runs['activity_ms']} (coverage {runs['interval_coverage']})")
     lines.extend(usage_lines(report["stage_usage"]))

@@ -72,14 +72,21 @@ def conflicting_ids(entries, originals):
     return conflicts
 
 
-def measurement(entry, samples):
+def measurement(entry, samples, known_parents=None):
     candidates = [samples[key] for key in event_ids(entry) if isinstance(samples.get(key), dict)]
     revision = entry.get("revision") or entry.get("head")
     reason = "missing"
     matches = [item for item in candidates if item.get("revision") == revision]
     sample = matches[0] if matches else {}
+    def signature(item):
+        parent = item.get("parent_id")
+        if known_parents is not None and type(parent) in (str, int) and str(parent) in known_parents:
+            # A replay can use a different alias for the same parent execution.
+            return ("resolved", json.dumps(dict(item, parent_id=known_parents[str(parent)]), sort_keys=True))
+        return ("raw", json.dumps(item, sort_keys=True))
+
     # Token counts and interval bounds require integers, even when 0 == False or 1 == 1.0.
-    if len(matches) > 1 and len({json.dumps(item, sort_keys=True) for item in matches}) > 1:
+    if len(matches) > 1 and len({signature(item) for item in matches}) > 1:
         sample = {}
         reason = "conflicting_samples"
     elif candidates and (not label(revision) or not matches):
@@ -173,9 +180,93 @@ def execution_usage(entries, samples, corrections):
             if previous != index:
                 invalid.update((previous, index))
 
-    measurements = [measurement(entry, samples)[0] for entry in runs]
+    measurements = [measurement(entry, samples, ids)[0] for entry in runs]
+    scopes = [sample.get("scope", "exclusive") for sample in measurements]
+
+    def lineage(index):
+        """Return the chain from an execution to its root, or why the chain cannot be trusted."""
+        chain, current = [], index
+        while True:
+            if current in invalid:
+                return chain, "duplicate_id"
+            if runs[current].get("ambiguous_binding"):
+                return chain, "ambiguous_binding"
+            if current in chain:
+                return chain, "cycle"
+            chain.append(current)
+            node = measurements[current]
+            if current != index and not node:
+                return chain, "missing_parent_measurement"
+            if scopes[current] not in ("inclusive", "exclusive"):
+                return chain, "unknown_scope"
+            parent = node.get("parent_id")
+            if parent is None:
+                return chain, None
+            # A parent outside this round's executions, such as a pause or another spec, is unknown.
+            current = ids.get(str(parent)) if type(parent) in (str, int) else None
+            if current is None:
+                return chain, "orphan"
+
+    def own_tokens(sample):
+        incoming, outgoing = sample.get("input_tokens"), sample.get("output_tokens")
+        if (sample.get("counter", "incremental") == "incremental"
+                and type(incoming) is int and type(outgoing) is int and min(incoming, outgoing) >= 0):
+            return incoming, outgoing
+        return None
+
+    counts = [own_tokens(sample) for sample in measurements]
+    # The outermost inclusive counter covers its whole subtree.
+    reasons, holders, chains = {}, {}, {}
+    for index in range(len(runs)):
+        chain, reason = lineage(index)
+        chains[index] = chain
+        inclusive = [node for node in chain[1:] if scopes[node] == "inclusive" and counts[node] is not None]
+        holders[index] = inclusive[-1] if inclusive else index
+        if reason is None and not inclusive and counts[index] is None:
+            reason = "incomplete_counts"
+        if reason:
+            reasons[index] = reason
+    # Work from leaves to roots so sibling inclusive subtrees contribute their
+    # full observed counts to their parent's lower bound, without double counting.
+    descendants = [(0, 0)] * len(runs)
+    inconsistent_holders = set()
+    for index in sorted(chains, key=lambda node: len(chains[node]), reverse=True):
+        if index in reasons:
+            continue
+        tokens = counts[index]
+        incoming, outgoing = descendants[index]
+        if tokens is not None:
+            if scopes[index] == "inclusive":
+                if incoming > tokens[0] or outgoing > tokens[1]:
+                    inconsistent_holders.add(holders[index])
+                incoming, outgoing = max(incoming, tokens[0]), max(outgoing, tokens[1])
+            else:
+                incoming, outgoing = incoming + tokens[0], outgoing + tokens[1]
+        chain = chains[index]
+        if len(chain) > 1:
+            parent = chain[1]
+            parent_input, parent_output = descendants[parent]
+            descendants[parent] = parent_input + incoming, parent_output + outgoing
+
+    for index, holder in holders.items():
+        if holder in inconsistent_holders:
+            reasons.setdefault(index, "exceeds_parent")
+    counted = len(runs) - len(reasons)
+    tokens = sum(sum(counts[index]) for index, holder in holders.items() if index not in reasons and holder == index)
+    stage_tokens = {}
+    for index, run in enumerate(runs):
+        if index in reasons or scopes[index] != "exclusive" or counts[index] is None:
+            continue
+        stage = run.get("stage")
+        if isinstance(stage, str) and re.fullmatch(r"[a-z_]{1,64}", stage):
+            stage_tokens[stage] = stage_tokens.get(stage, 0) + sum(counts[index])
+    attributed_tokens = sum(stage_tokens.values())
+    excluded = {}
+    for reason in reasons.values():
+        excluded[reason] = excluded.get(reason, 0) + 1
+
     activities = {"active": [], "tool": [], "ci": []}
-    timed = counted = tokens = 0
+    timed = 0
     for index, sample in enumerate(measurements):
         intervals = sample.get("intervals_ms")
         if index not in invalid and isinstance(intervals, list) and intervals and all(
@@ -187,34 +278,16 @@ def execution_usage(entries, samples, corrections):
             for kind, start, end in intervals:
                 activities[kind].append((start, end))
 
-        # Only the outermost inclusive counter contributes for its entire subtree.
-        current = index
-        seen = set()
-        included = False
-        while current is not None and current not in invalid and current not in seen:
-            seen.add(current)
-            node = measurements[current]
-            scope = node.get("scope", "exclusive")
-            if scope not in ("inclusive", "exclusive"):
-                break
-            if current != index and scope == "inclusive":
-                included = True
-            parent = node.get("parent_id")
-            if parent is None:
-                incoming, outgoing = sample.get("input_tokens"), sample.get("output_tokens")
-                if included:
-                    counted += 1
-                elif (sample.get("counter", "incremental") == "incremental"
-                      and type(incoming) is int and type(outgoing) is int and min(incoming, outgoing) >= 0):
-                    counted += 1
-                    tokens += incoming + outgoing
-                break
-            current = ids.get(str(parent)) if type(parent) in (str, int) else None
-
     spans = [span for group in activities.values() for span in group]
     return {
         "executions": len(runs), "reservations": reservations,
         "total_tokens": tokens if runs and counted == len(runs) else None,
+        # Valid parcels survive unsafe executions; attributed tokens have a known exclusive stage.
+        "counted_tokens": tokens if counted else None,
+        "attributed_tokens": attributed_tokens if counted else None,
+        "unattributed_tokens": tokens - attributed_tokens if counted else None,
+        "stage_tokens": stage_tokens,
+        "excluded": excluded,
         "token_coverage": f"{counted}/{len(runs)}",
         "interval_coverage": f"{timed}/{len(runs)}",
         "activity_ms": {key: union_ms(group) if group else None for key, group in activities.items()},
