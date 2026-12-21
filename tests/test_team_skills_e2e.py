@@ -840,6 +840,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             return (dossier, metrics, decision), observed, executions, cost
 
         baseline, legacy, empty, missing = replay({})
+
         def token_count(incoming, cached, outgoing):
             counts = dict(input_tokens=incoming, cached_input_tokens=cached, output_tokens=outgoing)
             return dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=counts)))
@@ -859,12 +860,20 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             self.assertEqual(row[key], sample[key])
         self.assertEqual(row["total_tokens"], 120)
 
+        manual = {"local_usage": {"123": dict(sample, source="manual", input_tokens=200)}}
+        unchanged, conflict, executions, _ = replay(manual, *options)
+        self.assertEqual(unchanged, baseline)
+        self.assertEqual(conflict["codex_import"], "manual_conflict")
+        self.assertEqual(conflict["rows"][0]["total_tokens"], 220)
+
         for change, reason in [
             (None, "unavailable"),
             (dict(version=2), "unsupported_version"),
             (dict(start=None), "invalid_bounds"),
             (dict(records=[None, None, window["records"][2]]), "invalid_counter"),
             (dict(records=[None, token_count(200, 0, 0), window["records"][2]]), "invalid_counter"),
+            (dict(start=0, records=[token_count(20, 5, 4), token_count(5, 1, 1),
+                                    window["records"][2]]), "invalid_counter"),
             (dict(attempt=1), "unverified_binding"),
         ]:
             with self.subTest(change=change):
