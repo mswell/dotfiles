@@ -1,0 +1,60 @@
+"""Explicit offline import of one bounded, exclusive Codex token_count stream."""
+
+import json
+from pathlib import Path
+
+from stage_usage import event_ids
+
+
+def counts(record):
+    payload = record["payload"]
+    if record["type"] != "event_msg" or payload["type"] != "token_count":
+        raise ValueError
+    usage = payload["info"]["total_token_usage"]
+    values = [usage[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens")]
+    if any(type(value) is not int or not 0 <= value < 2**63 for value in values) or values[1] > values[0]:
+        raise ValueError
+    return values
+
+
+def import_window(path, data, entries):
+    manual = data.get("local_usage")
+    if path is None:
+        return manual, None
+    reason = "unavailable"
+    try:
+        if not Path(path).is_file():
+            return manual, reason
+        window = json.loads(Path(path).read_text(encoding="utf-8"))
+        reason = "unsupported_version"
+        if type(window["version"]) is not int or window["version"] != 1:
+            return manual, reason
+        reason = "unverified_binding"
+        key = window["event"]
+        entry, = [item for item in entries if key in event_ids(item)]
+        if (window["spec"] != data["spec"] or window["ticket"] != entry.get("ticket", data.get("ticket"))
+                or window["revision"] != (entry.get("revision") or entry.get("head"))
+                or type(window["attempt"]) is not int or window["attempt"] != entry["attempt"]):
+            return manual, reason
+        samples = dict(manual) if isinstance(manual, dict) else {}
+        if any(alias in samples for alias in event_ids(entry)):
+            return manual, "manual_conflict"
+        reason = "invalid_bounds"
+        start, end, records = window["start"], window["end"], window["records"]
+        if (not isinstance(records, list) or type(start) is not int or type(end) is not int
+                or not 0 <= start < end < len(records)):
+            return manual, reason
+        reason = "invalid_counter"
+        first = counts(records[start])
+        last = first
+        for index in range(start + 1, end + 1):
+            current = counts(records[index])
+            if any(a < b for a, b in zip(current, last)) or current[1] - last[1] > current[0] - last[0]:
+                return manual, reason
+            last = current
+        incoming, cached, outgoing = (a - b for a, b in zip(last, first))
+        samples[key] = dict(revision=window["revision"], source="harness", input_tokens=incoming,
+                            cached_input_tokens=cached, output_tokens=outgoing)
+        return samples, "imported"
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return manual, reason

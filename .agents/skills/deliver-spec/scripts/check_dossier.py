@@ -7,6 +7,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+from codex_usage import import_window
 from stage_usage import stage_usage, usage_lines
 
 
@@ -371,7 +372,7 @@ def evaluate_merge_gate(entries, current_head, verifier_isolation_available):
     return "eligible_for_merge_gate", "isolated_verification_passed"
 
 
-def check_dossier(case):
+def check_dossier(case, codex_window=None):
     errors = []
     if not isinstance(case, dict):
         return None, ["top-level JSON must be an object"]
@@ -448,6 +449,7 @@ def check_dossier(case):
                 review_modalities[modality] += 1
 
     merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
+    samples, status = import_window(codex_window, case, entries)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count
     legacy_count = sum(1 for entry in entries if entry["legacy"])
@@ -472,7 +474,7 @@ def check_dossier(case):
         "merge_gate": merge_gate,
         "merge_gate_reason": merge_gate_reason,
         "entries": entries,
-        "stage_usage": stage_usage(entries, case.get("local_usage"), case.get("ticket")),
+        "stage_usage": stage_usage(entries, samples, case.get("ticket"), status),
     }
     return result, []
 
@@ -505,6 +507,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dossier", type=Path)
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit reconstructed dossier as JSON")
+    parser.add_argument("--codex-window", help="Read a private Codex metadata window locally")
     args = parser.parse_args()
     try:
         case = json.loads(args.dossier.read_text(encoding="utf-8"))
@@ -512,7 +515,7 @@ def main():
         print(str(error), file=sys.stderr)
         return 1
 
-    result, errors = check_dossier(case)
+    result, errors = check_dossier(case, args.codex_window)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1

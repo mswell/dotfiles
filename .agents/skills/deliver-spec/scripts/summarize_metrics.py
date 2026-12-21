@@ -10,6 +10,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from check_dossier import equivalence_key
+from codex_usage import import_window
 from stage_usage import event_ids, public_alias, execution_usage, stage_usage, usage_lines
 
 
@@ -458,7 +459,7 @@ def finding_attribution(entries, samples, regressions):
     return result
 
 
-def summarize_metrics(data):
+def summarize_metrics(data, codex_window=None):
     if not isinstance(data, dict):
         raise ValueError("Input must be a JSON object")
 
@@ -960,6 +961,7 @@ def summarize_metrics(data):
         "regressions": all_regressions,
     }
 
+    samples, status = import_window(codex_window, data, usage_events.values())
     return {
         "spec": spec,
         "mode": "read_only",
@@ -988,8 +990,8 @@ def summarize_metrics(data):
         "delivery_outcome": delivery_outcome,
         "cost_per_accepted_spec": cohort_cost(data.get("local_cohort"), window),
         "finding_attribution": finding_attribution(finding_entries, data.get("local_findings"), all_regressions),
-        "execution_usage": execution_usage(usage_events.values(), data.get("local_usage"), executed_pairs.values()),
-        "stage_usage": stage_usage(usage_events.values(), data.get("local_usage"), data.get("ticket")),
+        "execution_usage": execution_usage(usage_events.values(), samples, executed_pairs.values()),
+        "stage_usage": stage_usage(usage_events.values(), samples, data.get("ticket"), status),
         "post_acceptance_effect": post_acceptance_effect,
     }
 
@@ -1054,6 +1056,7 @@ def main(argv=None):
     )
     parser.add_argument("input_path", help="Path to JSON metrics/dossier input file")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
+    parser.add_argument("--codex-window", help="Read a private Codex metadata window locally")
     args = parser.parse_args(argv)
 
     path = Path(args.input_path)
@@ -1068,7 +1071,7 @@ def main(argv=None):
         return 1
 
     try:
-        report = summarize_metrics(data)
+        report = summarize_metrics(data, args.codex_window)
     except ValueError as exc:
         print(f"Error: invalid metrics input: {exc}", file=sys.stderr)
         return 1

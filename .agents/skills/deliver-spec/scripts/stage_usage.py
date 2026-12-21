@@ -42,7 +42,7 @@ def measurement(entry, samples):
     return sample, reason
 
 
-def stage_usage(entries, samples, ticket=None):
+def stage_usage(entries, samples, ticket=None, codex_status=None):
     samples = samples if isinstance(samples, dict) else {}
     rows = []
     for entry in entries:
@@ -81,11 +81,16 @@ def stage_usage(entries, samples, ticket=None):
         rows.append(row)
 
     coverage = {key: f"{sum(row[key] is not None for row in rows)}/{len(rows)}" for key in FIELDS}
-    return {"rows": rows, "coverage": coverage}
+    report = {"rows": rows, "coverage": coverage}
+    if codex_status:
+        report["codex_import"] = codex_status
+    return report
 
 
 def usage_lines(report):
     yield "Local stage usage (cache included in input)"
+    if "codex_import" in report:
+        yield f"  Codex import: {report['codex_import']}"
     for row in report["rows"]:
         values = []
         for field in FIELDS:

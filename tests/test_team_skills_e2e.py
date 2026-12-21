@@ -819,16 +819,17 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         sample = dict(model="example-1", source="harness", input_tokens=100, cached_input_tokens=60,
                       output_tokens=20, duration_ms=450, revision="b1", session_id="private-id")
 
-        def run(script, data):
+        def run(script, data, *options):
             path = self.write_json("round.json", data)
-            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json", *options)
+            self.assertNotIn("private-id", result.stderr)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("private-id", result.stdout)
             return json.loads(result.stdout)
 
-        def replay(usage):
-            dossier = run("check_dossier", dict(case, **usage))
-            metrics = run("summarize_metrics", dict(dossier, **usage))
+        def replay(usage, *options):
+            dossier = run("check_dossier", dict(case, **usage), *options)
+            metrics = run("summarize_metrics", dict(dossier, **usage), *options)
             decision = run("plan_next_action", dict(gh.snapshot(), **usage))
             self.assertEqual(dossier["entries"][1]["verdict"], "PASS")
             self.assertEqual(dossier["merge_gate"], "eligible_for_merge_gate")
@@ -839,6 +840,44 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             return (dossier, metrics, decision), observed, executions, cost
 
         baseline, legacy, empty, missing = replay({})
+        def token_count(incoming, cached, outgoing):
+            counts = dict(input_tokens=incoming, cached_input_tokens=cached, output_tokens=outgoing)
+            return dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=counts)))
+
+        window = dict(version=1, spec="#88", ticket="#201", event="123", revision="b1", attempt=0,
+                      start=1, end=2, session_id="private-id",
+                      records=[token_count(1, 0, 0), token_count(20, 5, 4),
+                               token_count(120, 65, 24), token_count(500, 65, 30)])
+        path = self.write_json("private-id.json", window)
+        options = ("--codex-window", str(path))
+        unchanged, measured, executions, _ = replay({}, *options)
+        self.assertEqual(unchanged, baseline)
+        self.assertEqual(measured["coverage"]["total_tokens"], "1/2")
+        self.assertEqual(executions["token_coverage"], "1/2")
+        row = measured["rows"][0]
+        for key in ("input_tokens", "cached_input_tokens", "output_tokens", "source"):
+            self.assertEqual(row[key], sample[key])
+        self.assertEqual(row["total_tokens"], 120)
+
+        for change, reason in [
+            (None, "unavailable"),
+            (dict(version=2), "unsupported_version"),
+            (dict(start=None), "invalid_bounds"),
+            (dict(records=[None, None, window["records"][2]]), "invalid_counter"),
+            (dict(records=[None, token_count(200, 0, 0), window["records"][2]]), "invalid_counter"),
+            (dict(attempt=1), "unverified_binding"),
+        ]:
+            with self.subTest(change=change):
+                if change is None:
+                    path.unlink()
+                else:
+                    self.write_json(path.name, dict(window, **change))
+                unchanged, unknown, executions, _ = replay({}, *options)
+                self.assertEqual(unchanged, baseline)
+                self.assertEqual(executions, empty)
+                self.assertEqual(unknown["coverage"]["total_tokens"], "0/2")
+                self.assertEqual(unknown["codex_import"], reason)
+
         actual, usage, partial, _ = replay({"local_usage": {"123": sample}})
         self.assertEqual(empty["token_coverage"], "0/2")
         self.assertEqual(partial["token_coverage"], "1/2")
