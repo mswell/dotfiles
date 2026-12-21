@@ -1026,9 +1026,10 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
 
         records = [token_count(*counts) for counts in
                    [(1, 0, 0), (20, 5, 4), (120, 65, 24), (500, 65, 30), (530, 70, 40)]]
-        ours = dict(records=records, bounds=[bound("delivery_review", 1, 2), bound("verification", 2, 3)])
+        ours = dict(id="private-id-88", records=records,
+                    bounds=[bound("delivery_review", 1, 2), bound("verification", 2, 3)])
         # The concurrent spec uses the same directory, ticket number, stage and revision.
-        theirs = dict(records=[token_count(0, 0, 0), token_count(9000, 0, 900)],
+        theirs = dict(id="private-id-89", records=[token_count(0, 0, 0), token_count(9000, 0, 900)],
                       bounds=[bound("delivery_review", 0, 1, spec="#89")])
         path = self.consumer / "private-id.json"
 
@@ -1091,6 +1092,17 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         overlap, totals, _, _ = replay([shared])
         self.assertEqual([item[3] for item in overlap], ["overlapping_bounds", "overlapping_bounds"])
         self.assertEqual(set(totals.values()), {None})
+        # An unresolved open stage of another spec, or a separate export of the same stream, also overlaps.
+        running = dict(ours, bounds=ours["bounds"] + [bound("delivery_review", 1, None, spec="#89")])
+        self.assertEqual([item[3] for item in replay([running])[0]], ["overlapping_bounds"] * 2)
+        split = [dict(ours, bounds=[bound("delivery_review", 1, 3)]), dict(ours, bounds=[ours["bounds"][1]])]
+        self.assertEqual([item[3] for item in replay(split)[0]], ["overlapping_bounds"] * 2)
+        # A malformed export of another stream leaves this stream intact, but taints its own bounds.
+        broken = dict(theirs, bounds=theirs["bounds"] + [{"spec": "#89"}])
+        self.assertEqual(replay([ours, broken])[:2], (bound_both, expected))
+        tainted, totals, _, _ = replay([dict(ours, bounds=ours["bounds"] + [None])])
+        self.assertEqual([item[3] for item in tainted], ["invalid_bounds"] * 2)
+        self.assertEqual(set(totals.values()), {None})
         competing = dict(verification, id="another", evidence="new evidence")
         ambiguous, _, usage, _ = replay([ours], comments=[review, verification, competing])
         self.assertEqual(ambiguous[1], ("verification", "b1", 0, "ambiguous_binding", None))
@@ -1098,24 +1110,30 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
 
         # Repeated registration, re-exported streams and an interrupted open bound count once.
         repeated = dict(ours, bounds=[bound("delivery_review", 1, None)] + ours["bounds"] * 2)
-        for streams in ([repeated], [ours, ours], [ours, theirs, ours]):
+        interrupted = dict(ours, records=records[:3], bounds=[ours["bounds"][0], bound("verification", 2, None)])
+        for streams in ([repeated], [ours, ours], [ours, theirs, ours], [interrupted, ours]):
             with self.subTest(streams=len(streams)):
                 self.assertEqual(replay(streams)[:2], (bound_both, expected))
         open_only = dict(ours, bounds=[bound("delivery_review", 1, None), ours["bounds"][1]])
-        self.assertEqual(replay([open_only])[0][0], ("delivery_review", "b1", 0, "open", None))
+        self.assertEqual([item[3] for item in replay([open_only])[0]], ["open", "overlapping_bounds"])
+        rewritten = dict(ours, records=records[:2] + [token_count(110, 60, 20)] + records[3:])
+        self.assertEqual([item[3] for item in replay([ours, rewritten])[0]], ["conflicting_streams"] * 2)
 
-        # A new attempt on a new revision keeps its own history.
-        retry = dict(review, id="retry-b2", attempt=1, head="b2")
-        retried = dict(ours, bounds=ours["bounds"] + [bound("delivery_review", 3, 4, revision="b2", attempt=1)])
-        history, totals, _, _ = replay([retried], comments=[review, verification, retry])
-        self.assertEqual(history[2], ("delivery_review", "b2", 1, "imported", "retry-b2"))
-        self.assertEqual(totals, expected | {("delivery_review", "b2", 1): 40})
+        # A new attempt or a new revision keeps its own history.
+        retries = [dict(review, id="retry-1", attempt=1), dict(review, id="retry-b2", head="b2")]
+        retried = dict(ours, records=records + [token_count(600, 80, 50)],
+                       bounds=ours["bounds"] + [bound("delivery_review", 3, 4, attempt=1),
+                                                bound("delivery_review", 4, 5, revision="b2")])
+        history, totals, _, _ = replay([retried], comments=[review, verification] + retries)
+        self.assertEqual(history[2:], [("delivery_review", "b1", 1, "imported", "retry-1"),
+                                       ("delivery_review", "b2", 0, "imported", "retry-b2")])
+        self.assertEqual(totals, expected | {("delivery_review", "b1", 1): 40, ("delivery_review", "b2", 0): 80})
 
         # Conflicting duplicates, counter resets and gaps never yield deltas, negative or otherwise.
         reset = records[:3] + [token_count(60, 0, 1), token_count(90, 5, 11)]
         gap = records[:2] + [None] + records[3:]
         for streams, status in [
-            ([ours, dict(ours, bounds=[bound("delivery_review", 1, 3)])], "conflicting_bounds"),
+            ([ours, dict(ours, bounds=[bound("delivery_review", 0, 2)])], "conflicting_bounds"),
             ([dict(ours, records=reset, bounds=[bound("delivery_review", 2, 3)])], "invalid_counter"),
             ([dict(ours, records=gap, bounds=[bound("delivery_review", 1, 3)])], "invalid_counter"),
         ]:

@@ -1,6 +1,7 @@
 """Explicit offline import of bounded, exclusive Codex token_count streams."""
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -85,18 +86,48 @@ def bind(window, key, data, entries, originals, samples):
 
 def bind_bounds(window, data, entries, originals, samples):
     """Bind stage bounds recorded before their comments to the one matching confirmed event."""
-    groups = {}
-    for stream in window["streams"]:
-        records, bounds = stream["records"], stream["bounds"]
-        closed = [item for item in bounds if type(item["start"]) is int and type(item["end"]) is int]
+    # Exports sharing a private stream id are one stream; a malformed export taints only its stream.
+    streams, flags = {}, {}
+    for export in window["streams"]:
+        name = export.get("id") if isinstance(export, dict) else None
+        if not isinstance(name, str) or not name:
+            continue
+        stream = streams.setdefault(name, dict(records=None, bounds=[]))
+        records, bounds = export.get("records"), export.get("bounds")
+        if not isinstance(records, list) or not isinstance(bounds, list):
+            flags[name] = "invalid_bounds"
+            bounds = bounds if isinstance(bounds, list) else []
+        elif stream["records"] is None:
+            stream["records"] = records
+        else:
+            # A re-export must extend the earlier one from the first record.
+            shorter, longer = sorted((stream["records"], records), key=len)
+            if longer[:len(shorter)] != shorter:
+                flags.setdefault(name, "conflicting_streams")
+            stream["records"] = longer
         for item in bounds:
-            name = json.dumps([item[field] for field in KEY_FIELDS])
+            if (isinstance(item, dict) and all(field in item for field in KEY_FIELDS)
+                    and type(item.get("start")) is int and (item.get("end") is None or type(item["end"]) is int)):
+                stream["bounds"].append(item)
+            else:
+                flags[name] = "invalid_bounds"
+
+    groups = {}
+    for name, stream in streams.items():
+        keyed = [(json.dumps([item[field] for field in KEY_FIELDS]), item) for item in stream["bounds"]]
+        resolved = {key for key, item in keyed if item["end"] is not None}
+        # An open bound without a closed copy may still be running when the stream ends.
+        spans = [(key, item["start"], math.inf if item["end"] is None else item["end"])
+                 for key, item in keyed if item["end"] is not None or key not in resolved]
+        for key, item in keyed:
+            if item["spec"] != data["spec"]:
+                continue
             # Concurrent stages in one stream cannot be separated, whatever their spec.
-            overlap = item in closed and any(
-                json.dumps([other[field] for field in KEY_FIELDS]) != name
-                and other["start"] < item["end"] and item["start"] < other["end"] for other in closed)
-            if item["spec"] == data["spec"]:
-                groups.setdefault(name, []).append((dict(item, records=records), overlap))
+            end = math.inf if item["end"] is None else item["end"]
+            overlap = (item["end"] is not None or key not in resolved) and any(
+                other != key and start < end and item["start"] < stop for other, start, stop in spans)
+            groups.setdefault(key, []).append((dict(item, records=stream["records"] or []),
+                                               flags.get(name) or ("overlapping_bounds" if overlap else None)))
 
     report = []
     for copies in groups.values():
@@ -119,10 +150,13 @@ def bind_bounds(window, data, entries, originals, samples):
                       and entry.get("stage") == window["stage"]
                       and (entry.get("revision") or entry.get("head")) == window["revision"]
                       and type(entry.get("attempt")) is int and entry["attempt"] == window["attempt"]]
-        if any(overlap for _, overlap in copies):
-            row["status"] = "overlapping_bounds"
+        problems = [problem for _, problem in copies if problem]
+        if any(problem != "overlapping_bounds" for problem in problems):
+            row["status"] = min(problem for problem in problems if problem != "overlapping_bounds")
         elif not closed:
             row["status"] = "open"
+        elif problems:
+            row["status"] = "overlapping_bounds"
         elif len(distinct) > 1:
             row["status"] = "conflicting_bounds"
         elif not candidates:
