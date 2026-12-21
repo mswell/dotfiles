@@ -448,7 +448,7 @@ A closing index marks when the stage stopped even if a gap or reset inside it le
 ```
 
 Each report binds a bound of its own spec only when exactly one attributable event has the same ticket, stage, revision and attempt, then applies the version 1 checks.
-`stage_usage.codex_import.bounds` lists each bound's status: `imported` with its event, `pending` until the comment exists, `open`, `overlapping_bounds` for concurrent stages in one stream (any spec), `conflicting_streams` for re-exports that disagree, `ambiguous_binding` for several matching events, `conflicting_bounds` for different closed copies, an unresolved open copy beside them, or one stage claimed by two streams, `invalid_bounds` (also for every bound of a stream with a malformed export, and for a stage with a malformed claim in any export), `invalid_counter` for resets or gaps, `manual_conflict` or `unverified_binding`.
+`stage_usage.codex_import.bounds` lists each bound's status: `imported` with its event, `pending` until the comment exists, `open`, `overlapping_bounds` for concurrent stages in one stream (any spec), `conflicting_streams` for re-exports that disagree, `ambiguous_binding` for several matching events, `conflicting_bounds` for different closed copies, an unresolved open copy beside them, or one stage claimed by two streams, `invalid_bounds` (also for every bound of a stream with a malformed export, for every bound when any export lacks an `id`, and for a stage with a malformed claim in any export), `invalid_counter` for resets or gaps, `manual_conflict` or `unverified_binding`.
 Identical copies of a bound or stream count once, so replaying after an interruption never adds usage.
 Only imported bounds contribute tokens.
 

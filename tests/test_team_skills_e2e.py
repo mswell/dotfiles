@@ -1128,6 +1128,13 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                             [extra, dict(ours, bounds=[ours["bounds"][0]])]):
                 self.assertEqual(replay(streams)[0][0][3], "invalid_bounds")
         self.assertEqual(replay([premature, dict(ours, bounds=[])])[0][0][3], "invalid_bounds")
+        anonymous = dict(ours, id=None, bounds=[bound("delivery_review", 0, None, spec="#89")])
+        for streams in ([ours, anonymous], [anonymous, ours]):
+            self.assertEqual([item[3] for item in replay(streams)[0]], ["invalid_bounds"] * 2)
+        path.write_text(json.dumps(dict(version=2, streams=ours)), encoding="utf-8")
+        report = self.run_installed("deliver-spec", "scripts/check_dossier.py", str(self.write_json("round.json", case)),
+                                    "--json", "--codex-window", str(path))
+        self.assertEqual(json.loads(report.stdout)["stage_usage"]["codex_import"], "invalid_bounds")
         tainted, totals, _, _ = replay([dict(ours, bounds=ours["bounds"] + [None])])
         self.assertEqual([item[3] for item in tainted], ["invalid_bounds"] * 2)
         self.assertEqual(set(totals.values()), {None})

@@ -87,7 +87,9 @@ def bind(window, key, data, entries, originals, samples):
 def bind_bounds(window, data, entries, originals, samples):
     """Bind stage bounds recorded before their comments to the one matching confirmed event."""
     # Exports sharing a private stream id are one stream; a malformed export taints only its stream.
-    streams, flags, malformed = {}, {}, []
+    streams, flags, malformed, unidentified = {}, {}, [], False
+    if not isinstance(window["streams"], list):
+        raise TypeError
     for export in window["streams"]:
         export = export if isinstance(export, dict) else {}
         name, records, bounds = export.get("id"), export.get("records"), export.get("bounds")
@@ -95,6 +97,7 @@ def bind_bounds(window, data, entries, originals, samples):
         if not isinstance(name, str) or not name:
             # Claims in an unidentified export still name their stage.
             malformed.extend(item for item in bounds if isinstance(item, dict))
+            unidentified = True
             continue
         stream = streams.setdefault(name, dict(records=None, bounds=[]))
         if not isinstance(records, list) or not isinstance(export.get("bounds"), list):
@@ -121,6 +124,9 @@ def bind_bounds(window, data, entries, originals, samples):
                 if isinstance(item, dict):
                     malformed.append(item)
 
+    # An unidentified export may belong to any stream, so no stream can rule out its overlap.
+    if unidentified:
+        flags = dict.fromkeys(streams, "invalid_bounds")
     groups = {}
     for name, stream in streams.items():
         keyed = [(json.dumps([item[field] for field in KEY_FIELDS]), item) for item in stream["bounds"]]
