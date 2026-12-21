@@ -1095,9 +1095,15 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         # An unresolved open stage of another spec, or a separate export of the same stream, also overlaps.
         running = dict(ours, bounds=ours["bounds"] + [bound("delivery_review", 1, None, spec="#89")])
         self.assertEqual([item[3] for item in replay([running])[0]], ["overlapping_bounds"] * 2)
-        rerun = dict(ours, bounds=[ours["bounds"][0], bound("delivery_review", 0, None, spec="#89"),
-                                   bound("delivery_review", 3, 4, spec="#89")])
-        self.assertEqual([item[3] for item in replay([rerun])[0]], ["overlapping_bounds"])
+        for start, end in [(3, 4), (1, 0)]:
+            rerun = dict(ours, bounds=[ours["bounds"][0], bound("delivery_review", 1, None, spec="#89"),
+                                       bound("delivery_review", start, end, spec="#89")])
+            self.assertEqual([item[3] for item in replay([rerun])[0]], ["overlapping_bounds"])
+        # Another unresolved claim for the same stage, in this stream or another, is a conflict.
+        claim = bound("delivery_review", 0, None)
+        for streams in ([dict(ours, bounds=[ours["bounds"][0], claim])],
+                        [dict(ours, bounds=[ours["bounds"][0]]), dict(theirs, bounds=[claim])]):
+            self.assertEqual(replay(streams)[0], [("delivery_review", "b1", 0, "conflicting_bounds", None)])
         split = [dict(ours, bounds=[bound("delivery_review", 1, 3)]), dict(ours, bounds=[ours["bounds"][1]])]
         self.assertEqual([item[3] for item in replay(split)[0]], ["overlapping_bounds"] * 2)
         # A malformed export of another stream leaves this stream intact, but taints its own bounds.

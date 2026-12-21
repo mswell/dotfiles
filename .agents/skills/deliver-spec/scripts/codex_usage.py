@@ -117,16 +117,17 @@ def bind_bounds(window, data, entries, originals, samples):
     groups = {}
     for name, stream in streams.items():
         keyed = [(json.dumps([item[field] for field in KEY_FIELDS]), item) for item in stream["bounds"]]
-        # Only a closed copy from the same baseline closes an open bound; otherwise it may still be running.
-        resolved = {(key, item["start"]) for key, item in keyed if item["end"] is not None}
+        # Only a valid closed copy from the same baseline closes an open bound; otherwise it may still be running.
+        resolved = {(key, item["start"]) for key, item in keyed
+                    if item["end"] is not None and 0 <= item["start"] < item["end"] < len(stream["records"] or [])}
         spans = [(key, item["start"], math.inf if item["end"] is None else item["end"])
                  for key, item in keyed if item["end"] is not None or (key, item["start"]) not in resolved]
         for key, item in keyed:
-            if item["spec"] != data["spec"]:
+            if item["spec"] != data["spec"] or (item["end"] is None and (key, item["start"]) in resolved):
                 continue
             # Concurrent stages in one stream cannot be separated, whatever their spec.
             end = math.inf if item["end"] is None else item["end"]
-            overlap = (item["end"] is not None or (key, item["start"]) not in resolved) and any(
+            overlap = any(
                 other != key and start < end and item["start"] < stop for other, start, stop in spans)
             groups.setdefault(key, []).append((dict(item, records=stream["records"] or [], stream=name),
                                                flags.get(name) or ("overlapping_bounds" if overlap else None)))
@@ -141,7 +142,7 @@ def bind_bounds(window, data, entries, originals, samples):
                "revision": window["revision"] if label(window["revision"]) else None,
                "attempt": window["attempt"] if type(window["attempt"]) is int else None}
         report.append(row)
-        # An interrupted bound never closed; a resumed copy of the same stage supersedes it.
+        # An open copy left after closures is an unresolved competing claim for the same stage.
         closed = [item for item, _ in copies if item["end"] is not None]
         # The same stage claimed by two streams is a conflict, even with identical counters.
         distinct = {json.dumps([item["stream"], item["start"], item["end"],
@@ -161,7 +162,7 @@ def bind_bounds(window, data, entries, originals, samples):
             row["status"] = "open"
         elif problems:
             row["status"] = "overlapping_bounds"
-        elif len(distinct) > 1:
+        elif len(distinct) > 1 or len(closed) < len(copies):
             row["status"] = "conflicting_bounds"
         elif not candidates:
             row["status"] = "pending"

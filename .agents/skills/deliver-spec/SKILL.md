@@ -436,7 +436,8 @@ List each exported stream with a private `id`, its `records` from the first reco
 Give every export of the same stream the same `id`; a re-export must extend the earlier one.
 At each stage start, add a bound with the spec, ticket, stage, revision, attempt, baseline index and `"end":null`, then set `end` when the stage finishes.
 On resume, keep the interrupted open bound; a new attempt or revision always gets its own bound.
-An open bound overlaps everything after it in its stream until a closed copy with the same baseline exists, so close an interrupted stage at the last record it may have used.
+An open bound is resolved only by a valid closed copy in the same stream with the same baseline.
+Until then it overlaps everything after it in its stream and makes any other claim for the same stage conflict, so close an interrupted stage at the last record it may have used.
 
 ```json
 {"version":2,"streams":[{"id":"s1","records":[
@@ -446,7 +447,7 @@ An open bound overlaps everything after it in its stream until a closed copy wit
 ```
 
 Each report binds a bound of its own spec only when exactly one attributable event has the same ticket, stage, revision and attempt, then applies the version 1 checks.
-`stage_usage.codex_import.bounds` lists each bound's status: `imported` with its event, `pending` until the comment exists, `open`, `overlapping_bounds` for concurrent stages in one stream (any spec), `conflicting_streams` for re-exports that disagree, `ambiguous_binding` for several matching events, `conflicting_bounds` for different closed copies or one stage claimed by two streams, `invalid_bounds` (also for every bound of a stream with a malformed export), `invalid_counter` for resets or gaps, `manual_conflict` or `unverified_binding`.
+`stage_usage.codex_import.bounds` lists each bound's status: `imported` with its event, `pending` until the comment exists, `open`, `overlapping_bounds` for concurrent stages in one stream (any spec), `conflicting_streams` for re-exports that disagree, `ambiguous_binding` for several matching events, `conflicting_bounds` for different closed copies, an unresolved open copy beside them, or one stage claimed by two streams, `invalid_bounds` (also for every bound of a stream with a malformed export), `invalid_counter` for resets or gaps, `manual_conflict` or `unverified_binding`.
 Identical copies of a bound or stream count once, so replaying after an interruption never adds usage.
 Only imported bounds contribute tokens.
 
