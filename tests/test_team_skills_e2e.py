@@ -1112,6 +1112,15 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             broken = dict(theirs, bounds=theirs["bounds"] + [malformed])
             for streams in ([ours, broken], [broken, ours]):
                 self.assertEqual(replay(streams)[:2], (bound_both, expected))
+        # A claim for the same stage stays unattributed when malformed or beyond its own export.
+        hidden = {key: value for key, value in ours["bounds"][0].items() if key != "end"}
+        premature = dict(theirs, id=ours["id"], records=records[:1], bounds=[bound("delivery_review", 0, 2)])
+        for extra in (dict(theirs, bounds=[hidden]), premature, dict(ours, records=records[:1], bounds=[hidden])):
+            for streams in ([dict(ours, bounds=[ours["bounds"][0]]), extra],
+                            [extra, dict(ours, bounds=[ours["bounds"][0]])]):
+                self.assertEqual(replay(streams)[0][0][3], "invalid_bounds" if extra is not premature
+                                 else "conflicting_bounds")
+        self.assertEqual(replay([premature, dict(ours, bounds=[])])[0][0][3], "invalid_bounds")
         tainted, totals, _, _ = replay([dict(ours, bounds=ours["bounds"] + [None])])
         self.assertEqual([item[3] for item in tainted], ["invalid_bounds"] * 2)
         self.assertEqual(set(totals.values()), {None})

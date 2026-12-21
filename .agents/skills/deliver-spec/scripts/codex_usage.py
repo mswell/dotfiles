@@ -92,11 +92,11 @@ def bind_bounds(window, data, entries, originals, samples):
         name = export.get("id") if isinstance(export, dict) else None
         if not isinstance(name, str) or not name:
             continue
-        stream = streams.setdefault(name, dict(records=None, bounds=[]))
+        stream = streams.setdefault(name, dict(records=None, bounds=[], malformed=[]))
         records, bounds = export.get("records"), export.get("bounds")
         if not isinstance(records, list) or not isinstance(bounds, list):
             flags[name] = "invalid_bounds"
-            bounds = bounds if isinstance(bounds, list) else []
+            records, bounds = [], bounds if isinstance(bounds, list) else []
         elif stream["records"] is None:
             stream["records"] = records
         else:
@@ -108,18 +108,22 @@ def bind_bounds(window, data, entries, originals, samples):
                 flags.setdefault(name, "conflicting_streams")
             stream["records"] = longer
         for item in bounds:
+            # Each bound is checked against the records of its own export, never a later one.
             if (isinstance(item, dict) and all(field in item for field in KEY_FIELDS + ("start", "end"))
                     and type(item["start"]) is int and (item["end"] is None or type(item["end"]) is int)):
-                stream["bounds"].append(item)
+                stream["bounds"].append(dict(item, records=records))
             else:
                 flags[name] = "invalid_bounds"
+                # A malformed claim that still names its stage keeps that stage unattributed.
+                if isinstance(item, dict) and all(field in item for field in KEY_FIELDS):
+                    stream["malformed"].append(dict(item, start=None, end=None, records=[]))
 
     groups = {}
     for name, stream in streams.items():
         keyed = [(json.dumps([item[field] for field in KEY_FIELDS]), item) for item in stream["bounds"]]
         # Only a valid closed copy from the same baseline closes an open bound; otherwise it may still be running.
         resolved = {(key, item["start"]) for key, item in keyed
-                    if item["end"] is not None and 0 <= item["start"] < item["end"] < len(stream["records"] or [])}
+                    if item["end"] is not None and 0 <= item["start"] < item["end"] < len(item["records"])}
         spans = [(key, item["start"], math.inf if item["end"] is None else item["end"])
                  for key, item in keyed if item["end"] is not None or (key, item["start"]) not in resolved]
         for key, item in keyed:
@@ -129,8 +133,12 @@ def bind_bounds(window, data, entries, originals, samples):
             end = math.inf if item["end"] is None else item["end"]
             overlap = any(
                 other != key and start < end and item["start"] < stop for other, start, stop in spans)
-            groups.setdefault(key, []).append((dict(item, records=stream["records"] or [], stream=name),
+            groups.setdefault(key, []).append((dict(item, stream=name),
                                                flags.get(name) or ("overlapping_bounds" if overlap else None)))
+        for item in stream["malformed"]:
+            if item["spec"] == data["spec"]:
+                groups.setdefault(json.dumps([item[field] for field in KEY_FIELDS]), []).append(
+                    (dict(item, stream=name), "invalid_bounds"))
 
     report = []
     for copies in groups.values():
