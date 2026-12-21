@@ -20,9 +20,11 @@ def counts(record):
 
 def matches_binding(item, entry, data, window):
     attempt = item.get("attempt", 0)
-    return (item.get("spec", data["spec"]) == window["spec"]
+    return (not item.get("ambiguous_binding")
+            and item.get("spec", data["spec"]) == window["spec"]
             and item.get("ticket", data.get("ticket")) == window["ticket"]
             and (item.get("revision") or item.get("head")) == window["revision"]
+            and (item.get("pr") or data.get("pr")) == (entry.get("pr") or data.get("pr"))
             and item.get("stage") == entry.get("stage")
             and type(attempt) is int and attempt == window["attempt"])
 

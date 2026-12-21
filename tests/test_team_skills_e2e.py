@@ -865,6 +865,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             report = run(script, data, *options)
             self.assertEqual(report["stage_usage"]["codex_import"], "unverified_binding")
             self.assertTrue(all(row["total_tokens"] is None for row in report["stage_usage"]["rows"]))
+            if script == "check_dossier":
+                assert_unverified("summarize_metrics", report, **changes)
             if "execution_usage" in report:
                 self.assertEqual(report["execution_usage"]["token_coverage"], "0/1")
 
@@ -879,10 +881,10 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         for script, field, data in [("check_dossier", "comments", case),
                                     ("summarize_metrics", "entries", baseline[0])]:
             verification = data[field][1]
-            conflict = dict(verification, ticket="#202")
-            for pair in ([verification, conflict], [conflict, verification]):
-                with self.subTest(script=script, first=pair[0].get("ticket")):
-                    assert_unverified(script, dict(data, **{field: pair}), event="c-verify-b1")
+            for conflict in (dict(verification, ticket="#202"), dict(verification, pr="#105")):
+                for pair in ([verification, conflict], [conflict, verification]):
+                    with self.subTest(script=script, first=pair[0] == verification, conflict=conflict):
+                        assert_unverified(script, dict(data, **{field: pair}), event="c-verify-b1")
 
         self.write_json(path.name, window)
         manual = {"local_usage": {"123": dict(sample, source="manual", input_tokens=200)}}

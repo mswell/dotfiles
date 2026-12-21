@@ -8,7 +8,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from codex_usage import import_window
-from stage_usage import stage_usage, usage_lines
+from stage_usage import event_ids, stage_usage, usage_lines
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -408,6 +408,7 @@ def check_dossier(case, codex_window=None):
     seen_keys = {}
     deduplicated = 0
     ignored_unattributed = 0
+    excluded_ids = set()
 
     for index, comment in enumerate(comments):
         loc = f"comments[{index}]"
@@ -416,6 +417,7 @@ def check_dossier(case, codex_window=None):
             continue
         if not is_attributable(comment, case, identities_set):
             ignored_unattributed += 1
+            excluded_ids.update(event_ids(comment))
             continue
 
         scan_private_content(comment, loc, errors)
@@ -449,6 +451,10 @@ def check_dossier(case, codex_window=None):
                 review_modalities[modality] += 1
 
     merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
+    # Preserve collisions for downstream readers without copying excluded comments.
+    for entry in entries:
+        if excluded_ids.intersection(event_ids(entry)):
+            entry["ambiguous_binding"] = True
     samples, status = import_window(codex_window, case, entries, comments)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count
