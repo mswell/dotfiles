@@ -408,7 +408,7 @@ def check_dossier(case, codex_window=None):
     seen_keys = {}
     deduplicated = 0
     ignored_unattributed = 0
-    excluded_ids = set()
+    ambiguous_ids = set()
 
     for index, comment in enumerate(comments):
         loc = f"comments[{index}]"
@@ -417,7 +417,7 @@ def check_dossier(case, codex_window=None):
             continue
         if not is_attributable(comment, case, identities_set):
             ignored_unattributed += 1
-            excluded_ids.update(event_ids(comment))
+            ambiguous_ids.update(event_ids(comment))
             continue
 
         scan_private_content(comment, loc, errors)
@@ -432,6 +432,8 @@ def check_dossier(case, codex_window=None):
         else:
             entry = normalize_other_stage(comment, loc, current_head, errors)
 
+        if comment.get("ambiguous_binding") or comment.get("revision", entry["head"]) != entry["head"]:
+            ambiguous_ids.update(event_ids(comment))
         key = equivalence_key(entry)
         if key in seen_keys:
             deduplicated += 1
@@ -453,7 +455,7 @@ def check_dossier(case, codex_window=None):
     merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
     # Preserve collisions for downstream readers without copying excluded comments.
     for entry in entries:
-        if excluded_ids.intersection(event_ids(entry)):
+        if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True
     samples, status = import_window(codex_window, case, entries, comments)
     historical_count = sum(1 for entry in entries if entry["historical"])

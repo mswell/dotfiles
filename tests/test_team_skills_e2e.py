@@ -889,6 +889,9 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                     with self.subTest(script=script, first=pair[0] == verification, conflict=conflict):
                         assert_unverified(script, dict(data, **{field: pair}), event="c-verify-b1")
 
+        contradictory = dict(case["comments"][0], revision="b2")
+        assert_unverified("check_dossier", dict(case, comments=[contradictory]))
+        assert_unverified("summarize_metrics", dict(baseline[0], entries=[contradictory]), revision="b2")
         self.write_json(path.name, window)
         manual = {"local_usage": {"123": dict(sample, source="manual", input_tokens=200)}}
         unchanged, conflict, executions, _ = replay(manual, *options)
