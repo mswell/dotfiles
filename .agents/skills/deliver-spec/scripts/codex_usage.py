@@ -131,6 +131,10 @@ def bind_bounds(window, data, entries, originals, samples):
     # An unidentified export may belong to any stream, so no stream can rule out its overlap.
     if unidentified:
         flags = dict.fromkeys(streams, "invalid_bounds")
+    def in_scope(item):
+        # A report lists only its own spec and, for a single-ticket report, its own ticket.
+        return item["spec"] == data["spec"] and data.get("ticket") in (None, item["ticket"])
+
     groups = {}
     for name, stream in streams.items():
         keyed = [(json.dumps([item[field] for field in KEY_FIELDS]), item) for item in stream["bounds"]]
@@ -140,7 +144,7 @@ def bind_bounds(window, data, entries, originals, samples):
         spans = [(key, item["start"], math.inf if item["end"] is None else item["end"])
                  for (key, item), skip in zip(keyed, superseded) if not skip]
         for (key, item), skip in zip(keyed, superseded):
-            if item["spec"] != data["spec"] or skip:
+            if not in_scope(item) or skip:
                 continue
             # Concurrent stages in one stream cannot be separated, whatever their spec.
             end = math.inf if item["end"] is None else item["end"]
@@ -150,7 +154,7 @@ def bind_bounds(window, data, entries, originals, samples):
                                                flags.get(name) or ("overlapping_bounds" if overlap else None)))
     # A malformed claim that still names its stage keeps that stage unattributed.
     for item in malformed:
-        if all(field in item for field in KEY_FIELDS) and item["spec"] == data["spec"]:
+        if all(field in item for field in KEY_FIELDS) and in_scope(item):
             groups.setdefault(json.dumps([item[field] for field in KEY_FIELDS]), []).append(
                 (dict(item, start=None, end=None, records=[], stream=None), "invalid_bounds"))
 

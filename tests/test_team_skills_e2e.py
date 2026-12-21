@@ -1159,6 +1159,14 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         anonymous_round = {key: value for key, value in case.items() if key != "orchestration_identities"}
         raw = run("summarize_metrics", dict(anonymous_round, entries=[elsewhere]), [ours])
         self.assertEqual(raw["stage_usage"]["codex_import"]["bounds"][0]["status"], "pending")
+        other_ticket = dict(verification, id="e", ticket="#202")
+        scoped = dict(ours, bounds=[dict(ours["bounds"][1], ticket="#202")])
+        for data, status in [(anonymous_round, None), ({k: v for k, v in anonymous_round.items() if k != "ticket"},
+                                                       "imported")]:
+            raw = run("summarize_metrics", dict(data, entries=[other_ticket]), [scoped])
+            self.assertEqual([item["status"] for item in raw["stage_usage"]["codex_import"]["bounds"]],
+                             [status] if status else [])
+            self.assertEqual(raw["execution_usage"]["total_tokens"], 386 if status else None)
         for pr, status in [("#104", "imported"), ("#999", "pending")]:
             named = dict(ours, bounds=[dict(ours["bounds"][0], pr=pr)])
             self.assertEqual(replay([named])[0][0][3], status)
