@@ -121,6 +121,7 @@ def bind_bounds(window, data, entries, originals, samples):
         for item in bounds:
             # Each bound is checked against the records of its own export, never a later one.
             if (isinstance(item, dict) and all(field in item for field in KEY_FIELDS + ("start", "end"))
+                    and (item.get("pr") is None or isinstance(item["pr"], str))
                     and type(item["start"]) is int and 0 <= item["start"] < len(records)
                     and (item["end"] is None
                          or type(item["end"]) is int and item["start"] < item["end"] < len(records))):

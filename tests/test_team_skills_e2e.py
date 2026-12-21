@@ -1113,7 +1113,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual([item[3] for item in replay(split)[0]], ["overlapping_bounds"] * 2)
         # A malformed export of another stream leaves this stream intact, but taints its own bounds.
         endless = {key: value for key, value in theirs["bounds"][0].items() if key != "end"}
-        for malformed in ({"spec": "#89"}, endless):
+        for malformed in ({"spec": "#89"}, endless, dict(theirs["bounds"][0], pr=[])):
             broken = dict(theirs, bounds=theirs["bounds"] + [malformed])
             for streams in ([ours, broken], [broken, ours]):
                 self.assertEqual(replay(streams)[:2], (bound_both, expected))
