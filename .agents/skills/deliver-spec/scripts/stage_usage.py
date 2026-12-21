@@ -40,6 +40,21 @@ def event_ids(entry):
     return [str(key) for key in events if type(key) in (str, int)]
 
 
+def conflicting_results(items):
+    """Pending reservations can resume, but completed snapshots must agree."""
+    results = {}
+    conflicts = set()
+    for item in items:
+        if (not isinstance(item, dict) or item.get("stage") != "correction_reservation"
+                or item.get("executed") is not True):
+            continue
+        result = (item.get("resulting_head"), item.get("evidence"), item.get("verdict"), item.get("disposition"))
+        for alias in event_ids(item):
+            if results.setdefault(alias, result) != result:
+                conflicts.add(alias)
+    return conflicts
+
+
 def measurement(entry, samples):
     candidates = [samples[key] for key in event_ids(entry) if isinstance(samples.get(key), dict)]
     revision = entry.get("revision") or entry.get("head")

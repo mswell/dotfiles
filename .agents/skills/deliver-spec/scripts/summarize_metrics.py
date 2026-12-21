@@ -11,7 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 from check_dossier import equivalence_key
 from codex_usage import import_window
-from stage_usage import event_ids, public_alias, execution_usage, stage_usage, usage_lines
+from stage_usage import conflicting_results, event_ids, public_alias, execution_usage, stage_usage, usage_lines
 
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
@@ -509,7 +509,7 @@ def summarize_metrics(data, codex_window=None):
     finding_entries = []
     usage_events = {}
     bindings = {}
-    ambiguous_ids = set()
+    ambiguous_ids = conflicting_results(raw_entries)
     unique_entries = []
     dossier_duplicates_removed = 0
 

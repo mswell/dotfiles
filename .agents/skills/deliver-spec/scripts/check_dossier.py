@@ -8,7 +8,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from codex_usage import import_window
-from stage_usage import event_ids, is_dossier_comment, stage_usage, usage_lines
+from stage_usage import conflicting_results, event_ids, is_dossier_comment, stage_usage, usage_lines
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -394,7 +394,7 @@ def check_dossier(case, codex_window=None):
     seen_keys = {}
     deduplicated = 0
     ignored_unattributed = 0
-    ambiguous_ids = set()
+    ambiguous_ids = conflicting_results(comments)
 
     for index, comment in enumerate(comments):
         loc = f"comments[{index}]"

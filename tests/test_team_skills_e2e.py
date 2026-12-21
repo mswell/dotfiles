@@ -905,6 +905,17 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                     with self.subTest(script=script, conflict=conflict, first=pair[0] == verification):
                         assert_unverified(script, dict(case, **{field: pair}), event="c-verify-b1")
 
+        completed = dict(verification, stage="correction_reservation", executed=True, resulting_head="b2")
+        for other in (dict(completed, resulting_head="b3"), dict(completed, evidence="different")):
+            for pair in ([completed, other], [other, completed]):
+                dossier = run("check_dossier", dict(case, comments=pair), *options)
+                for report in (dossier, run("summarize_metrics", dossier, *options),
+                               run("summarize_metrics", dict(case, entries=pair), *options)):
+                    self.assertEqual(report["stage_usage"]["codex_import"], "unverified_binding")
+        pending = dict(completed, executed=False, resulting_head=None)
+        resumed = run("summarize_metrics", dict(case, entries=[pending, completed]), *options)
+        self.assertEqual(resumed["stage_usage"]["codex_import"], "imported")
+
         no_stage = {key: value for key, value in event.items() if key != "stage"}
         assert_unverified("summarize_metrics", dict(baseline[0], entries=[no_stage]))
         contradictory = dict(case["comments"][0], revision="b2")
