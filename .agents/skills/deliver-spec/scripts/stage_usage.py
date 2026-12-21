@@ -72,6 +72,17 @@ def conflicting_ids(entries, originals):
     return conflicts
 
 
+def execution_ids(entries):
+    ids = {}
+    invalid = set()
+    for index, entry in enumerate(entries):
+        for key in event_ids(entry):
+            previous = ids.setdefault(key, index)
+            if previous != index:
+                invalid.update((previous, index))
+    return ids, invalid
+
+
 def measurement(entry, samples, known_parents=None):
     candidates = [samples[key] for key in event_ids(entry) if isinstance(samples.get(key), dict)]
     revision = entry.get("revision") or entry.get("head")
@@ -97,12 +108,15 @@ def measurement(entry, samples, known_parents=None):
 
 def stage_usage(entries, samples, ticket=None, codex_status=None):
     samples = samples if isinstance(samples, dict) else {}
+    entries = list(entries)
+    ids, invalid = execution_ids(entries)
+    parents = {key: index for key, index in ids.items() if index not in invalid}
     rows = []
     for entry in entries:
         revision = entry.get("revision") or entry.get("head")
         stage = entry.get("stage")
         row = {"stage": stage if isinstance(stage, str) and re.fullmatch(r"[a-z_]{1,64}", stage) else None, "unknown": {}}
-        sample, reason = measurement(entry, samples)
+        sample, reason = measurement(entry, samples, parents)
         if sample.get("counter", "incremental") != "incremental" or sample.get("scope", "exclusive") != "exclusive":
             sample = {}
             reason = "unsupported_accounting"
@@ -172,14 +186,7 @@ def execution_usage(entries, samples, corrections):
             if entry.get("stage") not in ("correction_reservation", "correction_outcome", "pause", "merge_intent")
             and entry.get("executed") is not False]
     runs.extend(corrections)
-    ids = {}
-    invalid = set()
-    for index, entry in enumerate(runs):
-        for key in event_ids(entry):
-            previous = ids.setdefault(key, index)
-            if previous != index:
-                invalid.update((previous, index))
-
+    ids, invalid = execution_ids(runs)
     measurements = [measurement(entry, samples, ids)[0] for entry in runs]
     scopes = [sample.get("scope", "exclusive") for sample in measurements]
 
@@ -207,14 +214,15 @@ def execution_usage(entries, samples, corrections):
             if current is None:
                 return chain, "orphan"
 
-    def own_tokens(sample):
+    def token_counts(sample):
+        if sample.get("counter", "incremental") != "incremental":
+            return None, None
         incoming, outgoing = sample.get("input_tokens"), sample.get("output_tokens")
-        if (sample.get("counter", "incremental") == "incremental"
-                and type(incoming) is int and type(outgoing) is int and min(incoming, outgoing) >= 0):
-            return incoming, outgoing
-        return None
+        return (incoming if type(incoming) is int and incoming >= 0 else None,
+                outgoing if type(outgoing) is int and outgoing >= 0 else None)
 
-    counts = [own_tokens(sample) for sample in measurements]
+    components = [token_counts(sample) for sample in measurements]
+    counts = [sum(pair) if None not in pair else None for pair in components]
     # The outermost inclusive counter covers its whole subtree.
     reasons, holders, chains = {}, {}, {}
     for index in range(len(runs)):
@@ -233,15 +241,15 @@ def execution_usage(entries, samples, corrections):
     for index in sorted(chains, key=lambda node: len(chains[node]), reverse=True):
         if index in reasons:
             continue
-        tokens = counts[index]
+        own_input, own_output = components[index]
         incoming, outgoing = descendants[index]
-        if tokens is not None:
-            if scopes[index] == "inclusive":
-                if incoming > tokens[0] or outgoing > tokens[1]:
-                    inconsistent_holders.add(holders[index])
-                incoming, outgoing = max(incoming, tokens[0]), max(outgoing, tokens[1])
-            else:
-                incoming, outgoing = incoming + tokens[0], outgoing + tokens[1]
+        if scopes[index] == "inclusive":
+            if ((own_input is not None and incoming > own_input)
+                    or (own_output is not None and outgoing > own_output)):
+                inconsistent_holders.add(holders[index])
+            incoming, outgoing = max(incoming, own_input or 0), max(outgoing, own_output or 0)
+        else:
+            incoming, outgoing = incoming + (own_input or 0), outgoing + (own_output or 0)
         chain = chains[index]
         if len(chain) > 1:
             parent = chain[1]
@@ -252,14 +260,14 @@ def execution_usage(entries, samples, corrections):
         if holder in inconsistent_holders:
             reasons.setdefault(index, "exceeds_parent")
     counted = len(runs) - len(reasons)
-    tokens = sum(sum(counts[index]) for index, holder in holders.items() if index not in reasons and holder == index)
+    tokens = sum(counts[index] for index, holder in holders.items() if index not in reasons and holder == index)
     stage_tokens = {}
     for index, run in enumerate(runs):
         if index in reasons or scopes[index] != "exclusive" or counts[index] is None:
             continue
         stage = run.get("stage")
         if isinstance(stage, str) and re.fullmatch(r"[a-z_]{1,64}", stage):
-            stage_tokens[stage] = stage_tokens.get(stage, 0) + sum(counts[index])
+            stage_tokens[stage] = stage_tokens.get(stage, 0) + counts[index]
     attributed_tokens = sum(stage_tokens.values())
     excluded = {}
     for reason in reasons.values():

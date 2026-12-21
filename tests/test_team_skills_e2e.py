@@ -1294,6 +1294,12 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(tree([parent, child], imbalanced),
                          expect(None, None, None, {}, {"exceeds_parent": 2}, "0/2"))
 
+        for partial in (sample(81, None, "p"), sample(None, 21, "p")):
+            self.assertEqual(tree([parent, child], dict(inclusive, c=partial)),
+                             expect(None, None, None, {}, {"exceeds_parent": 2}, "0/2"))
+        covered = dict(inclusive, c=sample(None, 10, "p"))
+        self.assertEqual(tree([parent, child], covered), expect(100, 100, 0, {}, {}, "2/2"))
+
         # Concurrent and nested children stay inside the round's inclusive parent and count once.
         first, second = entry("c1", "verification"), entry("c2", "verification", "#202")
         nested = entry("g", "delivery_review", "#202")
@@ -1312,6 +1318,9 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                                        "c1-replay": dict(usage["c1"], parent_id="p-replay"),
                                        "g-replay": dict(usage["g"], parent_id="c1-replay")})
         self.assertEqual(tree(replayed_tree, replayed_usage), round_tree)
+        report = json.loads(run(replayed_tree, replayed_usage, "--json"))
+        self.assertEqual(sorted(row["total_tokens"] for row in report["stage_usage"]["rows"]
+                                if row["total_tokens"] is not None), [10, 20, 25])
         conflicting_replay = dict(replayed_usage, **{"c1-replay": dict(usage["c1"], parent_id="c2")})
         self.assertEqual(tree(replayed_tree, conflicting_replay),
                          expect(None, 100, 20, {"verification": 20},
