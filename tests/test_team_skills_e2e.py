@@ -808,6 +808,95 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(results[0]["first_detections"], {"spec_verification": 1})
         self.assertEqual(results[0]["confirmed_defects"][0]["observations"][0]["phase"], "final_base")
 
+    def test_installed_correction_usage_requires_bound_execution_evidence(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text(encoding="utf-8"))
+        verification = dict(case["comments"][1], id="child", attempt=1, head="b2")
+        outcome = dict(id="parent", author=verification["author"], spec=case["spec"],
+                       ticket=case["ticket"], pr=case["pr"], stage="correction_outcome",
+                       attempt=1, input_head="b1", head="b2", resulting_head="b2",
+                       disposition="success", executed=True)
+        usage = {
+            "parent": dict(revision="b2", scope="exclusive", input_tokens=100, output_tokens=0),
+            "child": dict(revision="b2", scope="exclusive", input_tokens=16, output_tokens=0, parent_id="parent"),
+        }
+
+        def run(script, data):
+            path = self.write_json("correction-round.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        for missing, updates, counted in [
+            ((), {}, True),
+            ((), {"attempt": 2}, True),
+            (("attempt",), {}, False),
+            ((), {"attempt": 0}, False),
+            ((), {"attempt": 3}, False),
+            (("executed",), {}, True),
+            (("executed",), {"legacy": True}, True),
+            (("executed", "resulting_head"), {"legacy": True}, True),
+            (("head",), {"revision": "b2"}, True),
+            (("head",), {}, True),
+            ((), {"head": None, "revision": "b2"}, True),
+            ((), {"stage": "correction_reservation", "head": "b1", "disposition": "reserved"}, True),
+            (("pr",), {}, False),
+            ((), {"pr": None}, False),
+            ((), {"pr": ""}, False),
+            ((), {"pr": "   "}, False),
+            ((), {"executed": "false"}, False),
+            ((), {"executed": 1}, False),
+            ((), {"executed": None}, False),
+            ((), {"executed": False}, False),
+            (("disposition",), {"legacy": True}, True),
+            (("disposition",), {}, False),
+            ((), {"disposition": "reserved"}, False),
+            ((), {"disposition": True}, False),
+            ((), {"disposition": None}, False),
+            ((), {"resulting_head": "b3"}, False),
+            (("head",), {"revision": "b2", "resulting_head": "b3"}, False),
+            ((), {"revision": "b3"}, False),
+            ((), {"head": "", "revision": "b2"}, False),
+            ((), {"resulting_head": ""}, False),
+            ((), {"resulting_head": None}, False),
+            (("resulting_head",), {}, False),
+        ]:
+            with self.subTest(missing=missing, updates=updates):
+                parent = dict(outcome, **updates)
+                for field in missing:
+                    del parent[field]
+                local_usage = {**usage, "parent": dict(usage["parent"], revision=parent.get("head") or
+                                                      parent.get("revision") or "b2")}
+                dossier = run("check_dossier", dict(case, current_head="b2", comments=[parent, verification],
+                                                    local_usage=local_usage))
+                report = run("summarize_metrics", dict(dossier, local_usage=local_usage))
+                correction_count = report["delivery_outcome"]["executed_corrections"]["numerator"]
+                tree = report["execution_usage"]
+                self.assertEqual((correction_count, tree["executions"], tree["total_tokens"], tree["token_coverage"]),
+                                 (1, 2, 116, "2/2") if counted else (0, 1, None, "0/1"))
+
+        for scope_pr, counted in ((case["pr"], True), (None, False)):
+            with self.subTest(scope_pr=scope_pr):
+                scope = dict(case["authorized_scope"], pr=scope_pr)
+                dossier = run("check_dossier", dict(case, current_head="b2", pr=None, authorized_scope=scope,
+                                                    comments=[outcome, verification], local_usage=usage))
+                report = run("summarize_metrics", dict(dossier, local_usage=usage))
+                self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], int(counted))
+                self.assertEqual(report["execution_usage"]["token_coverage"], "2/2" if counted else "0/1")
+
+        # An invalid outcome cannot regain credit through a reservation for its attempt.
+        reservation = dict(outcome, id="parent", stage="correction_reservation", head="b1", disposition="reserved")
+        local_usage = {**usage, "parent": dict(usage["parent"], revision="b1")}
+        for changes in ({"pr": None}, {"disposition": "stale"}):
+            invalid_outcome = dict(outcome, id="outcome", **changes)
+            for comments in ([reservation, invalid_outcome], [invalid_outcome, reservation]):
+                with self.subTest(changes=changes, order=[comment["stage"] for comment in comments]):
+                    dossier = run("check_dossier", dict(case, current_head="b2", comments=[*comments, verification],
+                                                        local_usage=local_usage))
+                    report = run("summarize_metrics", dict(dossier, local_usage=local_usage))
+                    self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 0)
+                    self.assertEqual(report["execution_usage"]["token_coverage"], "0/1")
+
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
         case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))
