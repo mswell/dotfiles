@@ -1290,6 +1290,11 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         incomplete = dict(exclusive, p=sample(None, 20, scope="inclusive"))
         self.assertEqual(tree([parent, child], incomplete),
                          expect(None, 30, 30, {"verification": 30}, {"incomplete_counts": 1}, "1/2"))
+        independent = entry("i", "delivery_review", "#202")
+        for partial_parent in (sample(None, 4, scope="inclusive"), sample(24, None, scope="inclusive")):
+            conflicting_parent = dict(exclusive, p=partial_parent, i=sample(5, 0))
+            self.assertEqual(tree([parent, child, independent], conflicting_parent),
+                             expect(None, 5, 5, {"delivery_review": 5}, {"exceeds_parent": 2}, "1/3"))
         imbalanced = dict(exclusive, p=sample(20, 80, scope="inclusive"))
         self.assertEqual(tree([parent, child], imbalanced),
                          expect(None, None, None, {}, {"exceeds_parent": 2}, "0/2"))

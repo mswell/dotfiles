@@ -239,7 +239,7 @@ def execution_usage(entries, samples, corrections):
     descendants = [(0, 0)] * len(runs)
     inconsistent_holders = set()
     for index in sorted(chains, key=lambda node: len(chains[node]), reverse=True):
-        if index in reasons:
+        if reasons.get(index) not in (None, "incomplete_counts"):
             continue
         own_input, own_output = components[index]
         incoming, outgoing = descendants[index]
@@ -256,9 +256,10 @@ def execution_usage(entries, samples, corrections):
             parent_input, parent_output = descendants[parent]
             descendants[parent] = parent_input + incoming, parent_output + outgoing
 
-    for index, holder in holders.items():
-        if holder in inconsistent_holders:
-            reasons.setdefault(index, "exceeds_parent")
+    for index, chain in chains.items():
+        # An incomplete inclusive counter can still disprove its subtree's known usage.
+        if reasons.get(index) in (None, "incomplete_counts") and inconsistent_holders.intersection(chain):
+            reasons[index] = "exceeds_parent"
     counted = len(runs) - len(reasons)
     tokens = sum(counts[index] for index, holder in holders.items() if index not in reasons and holder == index)
     stage_tokens = {}
