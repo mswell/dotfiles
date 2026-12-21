@@ -56,6 +56,7 @@ def bind(window, key, data, entries, originals, samples):
         if (entry.get("ambiguous_binding") or not key.strip() or window["spec"] != data["spec"]
                 or not isinstance(ticket, str) or not re.fullmatch(r"#?[0-9]+", ticket) or window["ticket"] != ticket
                 or data.get("ticket") not in (None, ticket)
+                or (None not in (data.get("pr"), entry.get("pr")) and entry["pr"] != data["pr"])
                 or not re.fullmatch(r"[a-z_]{1,64}", entry["stage"])
                 or not label(revision) or window["revision"] != revision
                 or type(attempt) is not int or attempt < 0

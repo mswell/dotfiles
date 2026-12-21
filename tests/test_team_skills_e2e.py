@@ -1169,10 +1169,11 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             self.assertEqual(raw["execution_usage"]["total_tokens"], 386 if status else None)
         # An explicit version 1 window is held to the same ticket scope.
         unstated_other = {key: value for key, value in other_ticket.items() if key != "attempt"}
-        for ticket, status in [("#202", "unverified_binding"), ("#201", "imported")]:
+        for ticket, pr, status in [("#202", "#104", "unverified_binding"), ("#201", "#999", "unverified_binding"),
+                                   ("#201", "#104", "imported")]:
             path.write_text(json.dumps(dict(version=1, spec="#88", ticket=ticket, event="e", revision="b1", attempt=0,
                                             start=2, end=3, records=records)), encoding="utf-8")
-            data = dict(anonymous_round, entries=[dict(unstated_other, ticket=ticket)])
+            data = dict(anonymous_round, entries=[dict(unstated_other, ticket=ticket, pr=pr)])
             result = self.run_installed("deliver-spec", "scripts/summarize_metrics.py",
                                         str(self.write_json("round.json", data)), "--json", "--codex-window", str(path))
             self.assertEqual(json.loads(result.stdout)["stage_usage"]["codex_import"], status, result.stderr)
