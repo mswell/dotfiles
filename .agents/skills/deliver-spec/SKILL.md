@@ -435,8 +435,8 @@ To bind stages automatically, including when the comment appears after the stage
 List each exported stream with a private `id`, its `records` from the first record on, and the `bounds` recorded for it.
 Give every export of the same stream the same `id`; a re-export must extend the earlier one.
 At each stage start, add a bound with the spec, ticket, stage, revision, attempt, baseline index and `"end":null`, then set `end` when the stage finishes.
-On resume, keep the interrupted open bound and add a closed copy when the same stage reruns; a new attempt or revision always gets its own bound.
-An open bound without a closed copy overlaps everything after it in its stream, so close a stage that will not rerun at the last record it may have used.
+On resume, keep the interrupted open bound; a new attempt or revision always gets its own bound.
+An open bound overlaps everything after it in its stream until a closed copy with the same baseline exists, so close an interrupted stage at the last record it may have used.
 
 ```json
 {"version":2,"streams":[{"id":"s1","records":[
@@ -446,8 +446,8 @@ An open bound without a closed copy overlaps everything after it in its stream, 
 ```
 
 Each report binds a bound of its own spec only when exactly one attributable event has the same ticket, stage, revision and attempt, then applies the version 1 checks.
-`stage_usage.codex_import.bounds` lists each bound's status: `imported` with its event, `pending` until the comment exists, `open`, `overlapping_bounds` for concurrent stages in one stream (any spec), `conflicting_streams` for re-exports that disagree, `ambiguous_binding` for several matching events, `conflicting_bounds` for different closed copies, `invalid_bounds` (also for every bound of a stream with a malformed export), `invalid_counter` for resets or gaps, `manual_conflict` or `unverified_binding`.
-Identical copies of a bound or stream count once, so replaying after an interruption never adds usage, and an open bound yields to a closed copy.
+`stage_usage.codex_import.bounds` lists each bound's status: `imported` with its event, `pending` until the comment exists, `open`, `overlapping_bounds` for concurrent stages in one stream (any spec), `conflicting_streams` for re-exports that disagree, `ambiguous_binding` for several matching events, `conflicting_bounds` for different closed copies or one stage claimed by two streams, `invalid_bounds` (also for every bound of a stream with a malformed export), `invalid_counter` for resets or gaps, `manual_conflict` or `unverified_binding`.
+Identical copies of a bound or stream count once, so replaying after an interruption never adds usage.
 Only imported bounds contribute tokens.
 
 For the local metrics command, add optional `local_cohort` alongside `window` and `local_usage`.

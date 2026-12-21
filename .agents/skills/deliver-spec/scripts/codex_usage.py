@@ -102,12 +102,14 @@ def bind_bounds(window, data, entries, originals, samples):
         else:
             # A re-export must extend the earlier one from the first record.
             shorter, longer = sorted((stream["records"], records), key=len)
-            if longer[:len(shorter)] != shorter:
+            # Compare serialized records so that True and 1.0 never stand in for 1.
+            if [json.dumps(item, sort_keys=True) for item in longer[:len(shorter)]] != [
+                    json.dumps(item, sort_keys=True) for item in shorter]:
                 flags.setdefault(name, "conflicting_streams")
             stream["records"] = longer
         for item in bounds:
-            if (isinstance(item, dict) and all(field in item for field in KEY_FIELDS)
-                    and type(item.get("start")) is int and (item.get("end") is None or type(item["end"]) is int)):
+            if (isinstance(item, dict) and all(field in item for field in KEY_FIELDS + ("start", "end"))
+                    and type(item["start"]) is int and (item["end"] is None or type(item["end"]) is int)):
                 stream["bounds"].append(item)
             else:
                 flags[name] = "invalid_bounds"
@@ -115,18 +117,18 @@ def bind_bounds(window, data, entries, originals, samples):
     groups = {}
     for name, stream in streams.items():
         keyed = [(json.dumps([item[field] for field in KEY_FIELDS]), item) for item in stream["bounds"]]
-        resolved = {key for key, item in keyed if item["end"] is not None}
-        # An open bound without a closed copy may still be running when the stream ends.
+        # Only a closed copy from the same baseline closes an open bound; otherwise it may still be running.
+        resolved = {(key, item["start"]) for key, item in keyed if item["end"] is not None}
         spans = [(key, item["start"], math.inf if item["end"] is None else item["end"])
-                 for key, item in keyed if item["end"] is not None or key not in resolved]
+                 for key, item in keyed if item["end"] is not None or (key, item["start"]) not in resolved]
         for key, item in keyed:
             if item["spec"] != data["spec"]:
                 continue
             # Concurrent stages in one stream cannot be separated, whatever their spec.
             end = math.inf if item["end"] is None else item["end"]
-            overlap = (item["end"] is not None or key not in resolved) and any(
+            overlap = (item["end"] is not None or (key, item["start"]) not in resolved) and any(
                 other != key and start < end and item["start"] < stop for other, start, stop in spans)
-            groups.setdefault(key, []).append((dict(item, records=stream["records"] or []),
+            groups.setdefault(key, []).append((dict(item, records=stream["records"] or [], stream=name),
                                                flags.get(name) or ("overlapping_bounds" if overlap else None)))
 
     report = []
@@ -141,7 +143,9 @@ def bind_bounds(window, data, entries, originals, samples):
         report.append(row)
         # An interrupted bound never closed; a resumed copy of the same stage supersedes it.
         closed = [item for item, _ in copies if item["end"] is not None]
-        distinct = {json.dumps([item["start"], item["end"], item["records"][item["start"]:item["end"] + 1]
+        # The same stage claimed by two streams is a conflict, even with identical counters.
+        distinct = {json.dumps([item["stream"], item["start"], item["end"],
+                                item["records"][item["start"]:item["end"] + 1]
                                 if type(item["start"]) is int and type(item["end"]) is int else None],
                                sort_keys=True) for item in closed}
         candidates = [entry for entry in entries
