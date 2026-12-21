@@ -1145,7 +1145,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         # A claim hidden by ID deduplication still makes the stage ambiguous, in any order.
         collision = [dict(verification, id="collision"), dict(review, id="collision"),
                      dict(review, id="kept", findings=["other"])]
-        for items in (collision, [collision[1], collision[0], collision[2]]):
+        implicit = [collision[0], {key: value for key, value in collision[1].items() if key != "attempt"}, collision[2]]
+        for items in (collision, [collision[1], collision[0], collision[2]], implicit, implicit[1::-1] + implicit[2:]):
             for script, field in [("summarize_metrics", "entries"), ("check_dossier", "comments")]:
                 report = run(script, dict(case, **{field: items}), [dict(ours, bounds=[ours["bounds"][0]])])
                 self.assertEqual([item["status"] for item in report["stage_usage"]["codex_import"]["bounds"]],

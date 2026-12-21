@@ -171,7 +171,7 @@ def bind_bounds(window, data, entries, originals, samples):
                     and item.get("ticket", data.get("ticket")) == window["ticket"]
                     and item.get("stage") == window["stage"]
                     and (item.get("revision") or item.get("head")) == window["revision"]
-                    and type(item.get("attempt")) is int and item["attempt"] == window["attempt"])
+                    and type(item.get("attempt", 0)) is int and item.get("attempt", 0) == window["attempt"])
 
         candidates = [entry for entry in entries if claims(entry)]
         # Deduplication may hide an original record that claims the same stage under another event.
