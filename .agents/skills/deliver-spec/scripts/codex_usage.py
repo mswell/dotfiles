@@ -166,12 +166,17 @@ def bind_bounds(window, data, entries, originals, samples):
                                 item["records"][item["start"]:item["end"] + 1]
                                 if type(item["start"]) is int and type(item["end"]) is int else None],
                                sort_keys=True) for item in closed}
-        candidates = [entry for entry in entries
-                      if entry.get("spec", data["spec"]) == window["spec"]
-                      and entry.get("ticket", data.get("ticket")) == window["ticket"]
-                      and entry.get("stage") == window["stage"]
-                      and (entry.get("revision") or entry.get("head")) == window["revision"]
-                      and type(entry.get("attempt")) is int and entry["attempt"] == window["attempt"]]
+        def claims(item, window=window):
+            return (isinstance(item, dict) and item.get("spec", data["spec"]) == window["spec"]
+                    and item.get("ticket", data.get("ticket")) == window["ticket"]
+                    and item.get("stage") == window["stage"]
+                    and (item.get("revision") or item.get("head")) == window["revision"]
+                    and type(item.get("attempt")) is int and item["attempt"] == window["attempt"])
+
+        candidates = [entry for entry in entries if claims(entry)]
+        # Deduplication may hide an original record that claims the same stage under another event.
+        aliases = set(event_ids(candidates[0])) if len(candidates) == 1 else set()
+        rivals = [item for item in originals if claims(item) and not aliases.intersection(event_ids(item))]
         problems = [problem for _, problem in copies if problem]
         if any(problem != "overlapping_bounds" for problem in problems):
             row["status"] = min(problem for problem in problems if problem != "overlapping_bounds")
@@ -183,7 +188,7 @@ def bind_bounds(window, data, entries, originals, samples):
             row["status"] = "conflicting_bounds"
         elif not candidates:
             row["status"] = "pending"
-        elif len(candidates) > 1 or candidates[0].get("ambiguous_binding") or not event_ids(candidates[0]):
+        elif len(candidates) > 1 or rivals or candidates[0].get("ambiguous_binding") or not aliases:
             row["status"] = "ambiguous_binding"
         else:
             key = event_ids(candidates[0])[0]

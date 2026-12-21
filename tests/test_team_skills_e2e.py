@@ -1142,6 +1142,14 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         ambiguous, _, usage, _ = replay([ours], comments=[review, verification, competing])
         self.assertEqual(ambiguous[1], ("verification", "b1", 0, "ambiguous_binding", None))
         self.assertEqual([row["total_tokens"] for row in usage["rows"]], [120, None, None])
+        # A claim hidden by ID deduplication still makes the stage ambiguous, in any order.
+        collision = [dict(verification, id="collision"), dict(review, id="collision"),
+                     dict(review, id="kept", findings=["other"])]
+        for items in (collision, [collision[1], collision[0], collision[2]]):
+            for script, field in [("summarize_metrics", "entries"), ("check_dossier", "comments")]:
+                report = run(script, dict(case, **{field: items}), [dict(ours, bounds=[ours["bounds"][0]])])
+                self.assertEqual([item["status"] for item in report["stage_usage"]["codex_import"]["bounds"]],
+                                 ["ambiguous_binding"])
 
         # Repeated registration, re-exported streams and an interrupted open bound count once.
         repeated = dict(ours, bounds=[bound("delivery_review", 1, None)] + ours["bounds"] * 2)
