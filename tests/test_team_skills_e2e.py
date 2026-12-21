@@ -840,12 +840,18 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             (("head",), {}, True),
             ((), {"head": None, "revision": "b2"}, True),
             ((), {"stage": "correction_reservation", "head": "b1", "disposition": "reserved"}, True),
+            ((), {"stage": "correction_reservation", "head": "b1", "revision": "b9",
+                  "disposition": "reserved"}, False),
             (("pr",), {}, False),
+            ((), {"pr": "#999"}, False),
             ((), {"pr": None}, False),
             ((), {"pr": ""}, False),
             ((), {"pr": "   "}, False),
             ((), {"executed": "false"}, False),
             ((), {"executed": 1}, False),
+            ((), {"legacy": "true"}, False),
+            ((), {"input_head": {}}, False),
+            ((), {"input_head": "   "}, False),
             ((), {"executed": None}, False),
             ((), {"executed": False}, False),
             (("disposition",), {"legacy": True}, True),
@@ -865,37 +871,84 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                 parent = dict(outcome, **updates)
                 for field in missing:
                     del parent[field]
-                local_usage = {**usage, "parent": dict(usage["parent"], revision=parent.get("head") or
-                                                      parent.get("revision") or "b2")}
+                local_usage = {**usage, "parent": dict(usage["parent"], revision=parent.get("revision") or
+                                                      parent.get("head") or "b2")}
                 dossier = run("check_dossier", dict(case, current_head="b2", comments=[parent, verification],
                                                     local_usage=local_usage))
-                report = run("summarize_metrics", dict(dossier, local_usage=local_usage))
-                correction_count = report["delivery_outcome"]["executed_corrections"]["numerator"]
-                tree = report["execution_usage"]
-                self.assertEqual((correction_count, tree["executions"], tree["total_tokens"], tree["token_coverage"]),
-                                 (1, 2, 116, "2/2") if counted else (0, 1, None, "0/1"))
+                for data in (dict(case, entries=[parent, verification]), dossier):
+                    with self.subTest(path="standalone" if data is not dossier else "reconstructed"):
+                        report = run("summarize_metrics", dict(data, local_usage=local_usage))
+                        correction_count = report["delivery_outcome"]["executed_corrections"]["numerator"]
+                        tree = report["execution_usage"]
+                        self.assertEqual(
+                            (correction_count, tree["executions"], tree["total_tokens"], tree["token_coverage"]),
+                            (1, 2, 116, "2/2") if counted else (0, 1, None, "0/1"),
+                        )
 
         for scope_pr, counted in ((case["pr"], True), (None, False)):
             with self.subTest(scope_pr=scope_pr):
                 scope = dict(case["authorized_scope"], pr=scope_pr)
-                dossier = run("check_dossier", dict(case, current_head="b2", pr=None, authorized_scope=scope,
-                                                    comments=[outcome, verification], local_usage=usage))
-                report = run("summarize_metrics", dict(dossier, local_usage=usage))
-                self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], int(counted))
-                self.assertEqual(report["execution_usage"]["token_coverage"], "2/2" if counted else "0/1")
+                scoped_case = dict(case, current_head="b2", pr=None, authorized_scope=scope)
+                dossier = run("check_dossier", dict(scoped_case, comments=[outcome, verification], local_usage=usage))
+                for data in (dict(scoped_case, entries=[outcome, verification]), dossier):
+                    report = run("summarize_metrics", dict(data, local_usage=usage))
+                    self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], int(counted))
+                    self.assertEqual(report["execution_usage"]["token_coverage"], "2/2" if counted else "0/1")
 
-        # An invalid outcome cannot regain credit through a reservation for its attempt.
-        reservation = dict(outcome, id="parent", stage="correction_reservation", head="b1", disposition="reserved")
-        local_usage = {**usage, "parent": dict(usage["parent"], revision="b1")}
-        for changes in ({"pr": None}, {"disposition": "stale"}):
-            invalid_outcome = dict(outcome, id="outcome", **changes)
-            for comments in ([reservation, invalid_outcome], [invalid_outcome, reservation]):
-                with self.subTest(changes=changes, order=[comment["stage"] for comment in comments]):
-                    dossier = run("check_dossier", dict(case, current_head="b2", comments=[*comments, verification],
+        private_scope = dict(case["authorized_scope"], pr="/Users/fixture/private-pr")
+        dossier = run("check_dossier", dict(case, pr=None, authorized_scope=private_scope, comments=[], handoffs=[]))
+        self.assertNotIn("private-pr", json.dumps(dossier))
+
+        independent = dict(verification, id="independent", head="c3", attempt=0)
+        replay_usage = {**usage, "independent": dict(revision="c3", scope="exclusive",
+                                                   input_tokens=7, output_tokens=0, intervals_ms=[["ci", 5, 12]])}
+        reservation = dict(outcome, stage="correction_reservation", head="b1", disposition="reserved")
+        legacy = {key: value for key, value in outcome.items() if key not in ("input_head", "resulting_head")}
+        legacy.update(id="replay", legacy=True)
+        revision_alias = {key: value for key, value in outcome.items() if key != "head"}
+        revision_alias.update(id="replay", revision="b2")
+        replays = [
+            (outcome, revision_alias, True),
+            (outcome, dict(outcome), True),
+            (outcome, dict(outcome, id="replay"), True),
+            (outcome, legacy, True),
+            (outcome, dict(outcome, evidence="Changed evidence for the same event"), False),
+            (outcome, dict(outcome, id="replay", resulting_head="b3"), False),
+            (outcome, dict(outcome, id="replay", head="b3", resulting_head="b3"), False),
+            (outcome, dict(outcome, id="replay", input_head="b0"), False),
+            (outcome, dict(outcome, id="replay", executed=False), False),
+            (outcome, dict(outcome, id="replay", executed=1), False),
+            (outcome, dict(outcome, id="replay", pr=None), False),
+            (outcome, dict(outcome, id="replay", pr="   "), False),
+            (outcome, dict(outcome, id="replay", pr={}), False),
+            (outcome, dict(outcome, pr="#999"), False),
+            (outcome, dict(outcome, id="replay", pr="#999"), True),
+            (reservation, dict(outcome, id="replay", pr=None), False),
+            (reservation, dict(outcome, id="replay", disposition="stale"), False),
+        ]
+        for original, replay, counted in replays:
+            for pair in ((original, replay), (replay, original)):
+                local_usage = {**replay_usage, "parent": dict(usage["parent"], revision=original["head"])}
+                comments = [*pair, verification, independent]
+                scopes = [case]
+                if replay.get("pr") != case["pr"]:
+                    scopes.append(dict(case, pr=None))
+                for scoped_case in scopes:
+                    dossier = run("check_dossier", dict(scoped_case, current_head="b2", comments=comments,
                                                         local_usage=local_usage))
-                    report = run("summarize_metrics", dict(dossier, local_usage=local_usage))
-                    self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 0)
-                    self.assertEqual(report["execution_usage"]["token_coverage"], "0/1")
+                    for data in (dict(scoped_case, entries=comments), dossier):
+                        with self.subTest(replay=replay, order=[comment["id"] for comment in pair],
+                                          path="standalone" if data is not dossier else "reconstructed",
+                                          scope="top-level" if scoped_case["pr"] else "fallback"):
+                            report = run("summarize_metrics", dict(data, local_usage=local_usage))
+                            tree = report["execution_usage"]
+                            self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"],
+                                             int(counted))
+                            self.assertEqual((tree["total_tokens"], tree["token_coverage"]),
+                                             (123, "3/3") if counted else (None, "1/2"))
+                            self.assertEqual(tree["activity_ms"]["ci"], 7)
+                            if "counted_tokens" in tree:
+                                self.assertEqual(tree["counted_tokens"], 123 if counted else 7)
 
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"

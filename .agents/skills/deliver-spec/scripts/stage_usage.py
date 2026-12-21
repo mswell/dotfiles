@@ -41,7 +41,7 @@ def event_ids(entry):
     return [str(key) for key in events if type(key) in (str, int)]
 
 
-def conflicting_ids(entries, originals):
+def conflicting_ids(entries, originals, normalize):
     """IDs of events whose original snapshots disagree, across shared and merged IDs.
 
     Identical content under different IDs is one event, and reports merge equivalent
@@ -49,7 +49,7 @@ def conflicting_ids(entries, originals):
     input order. Pending reservations can still resume.
     """
     def snapshot(item):
-        return json.dumps({key: value for key, value in item.items() if key not in ("id", "duplicate_ids")},
+        return json.dumps({key: value for key, value in normalize(item).items() if key not in ("id", "duplicate_ids")},
                           sort_keys=True, default=str)
 
     originals = [item for item in originals if isinstance(item, dict)]
