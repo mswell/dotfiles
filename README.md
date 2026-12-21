@@ -18,6 +18,8 @@ Automated setup for a minimal, consistent Linux environment with:
 
 ## Install
 
+If you only want the [team skills](#team-skills), skip the system setup and run the [skills installer](#install-team-skills) in your project.
+
 ```bash
 git clone https://github.com/mswell/dotfiles.git
 cd dotfiles
@@ -83,16 +85,59 @@ Servidores antigos podem ignorar o limite da borda e circular para o lado oposto
 
 ## Team skills
 
-Run this from the project where you want the skills, with Node.js, npm, and Bash available.
-No dotfiles checkout is needed.
+Choose a skill based on what you want to do next.
+If a pull request is already open, you can go straight to review or verification.
+
+| What you have | Skill | What you get |
+| --- | --- | --- |
+| A request with a clear goal | [`prepare-issue`](.agents/skills/prepare-issue/SKILL.md) | An issue with a concrete example, expected behavior and a way to test it. |
+| An issue ready to implement | [`deliver-issue`](.agents/skills/deliver-issue/SKILL.md) | A tested change, a code review and a local PR draft or a published PR if requested. |
+| A diff, branch or PR to review | [`team-code-review`](.agents/skills/team-code-review/SKILL.md) | Findings ranked by impact, covering regressions, missed requirements and project conventions. |
+| A PR to verify before merge | [`verify-pr`](.agents/skills/verify-pr/SKILL.md) | An independent verdict from running the acceptance scenario on the base and PR revisions. |
+| A GitHub parent issue with dependent tickets | [`deliver-spec`](.agents/skills/deliver-spec/SKILL.md) | One PR at a time in dependency order, with separate sessions for implementation and verification. |
+| A spec to check across multiple PRs | [`verify-spec`](.agents/skills/verify-spec/SKILL.md) | An independent check of affected journeys before merge or all parent criteria on the integrated revision. |
+
+For a single issue, install `deliver-issue` and `team-code-review` together.
+For a multi-ticket spec, add `deliver-spec`, `verify-pr` and `verify-spec` to that pair.
+`deliver-spec` can merge PRs after independent verification and passing CI, subject to repository protections.
+
+### Install team skills
+
+Run this in the target project with Node.js, npm and Bash available.
+You can run the installer without cloning the dotfiles or running `install.sh`.
 
 ```sh
 npx github:mswell/dotfiles
 ```
 
-Choose which agents to install for in the `npx skills` menu, including Claude Code, Codex, and Pi.
-The installer then offers the optional catalogs from Matt Pocock and Poteto.
-[Installation options](docs/agents/team-skills.md#instalação-interativa)
+1. Select skills with **Space** and confirm with **Enter**.
+2. Choose **Project** for this repository or **Global** for all projects.
+3. Select your agents.
+   Codex and Pi share the **Universal** group.
+   If you also select Claude Code, choose **Symlink** when prompted.
+4. Review any overwrite warnings before confirming.
+   You can decline all three optional catalogs (Matt Pocock, pstack and Brainmaxxing).
+
+### Try a local delivery or verify a change
+
+Paste one of these prompts into your agent chat, replacing `<issue-url>` with the GitHub issue link.
+
+| Agent | Prompt |
+| --- | --- |
+| Codex | `$deliver-issue <issue-url> Keep the changes local and draft the PR description.` |
+| Pi | `/skill:deliver-issue <issue-url> Keep the changes local and draft the PR description.` |
+
+For an existing PR, use `$team-code-review <pr-url>` in Codex to review the diff.
+For independent verification, start a fresh session and choose the scope you want to check.
+
+| Scope | Codex | Pi |
+| --- | --- | --- |
+| One PR against its base | `$verify-pr <pr-url>` | `/skill:verify-pr <pr-url>` |
+| The whole spec after merge | `$verify-spec <spec-url> final_base <commit-sha>` | `/skill:verify-spec <spec-url> final_base <commit-sha>` |
+
+Use the parent issue URL for `<spec-url>` and the exact commit on the integrated branch for `<commit-sha>`.
+
+See the [Portuguese workflow guide](docs/agents/team-skills.md) for verdicts, [installation options](docs/agents/team-skills.md#instalação-interativa) and [links or copies from a local checkout](docs/agents/team-skills.md#links-diretos-ou-cópias-a-partir-de-um-checkout).
 
 ## Setup Options
 
@@ -104,8 +149,10 @@ The installer then offers the optional catalogs from Matt Pocock and Poteto.
 | [4] Hacktools | Security tools, CTF, bug bounty |
 | [5] Dev Environment | Python + Node.js + pnpm via mise |
 | [6] Arch WSL | Windows Subsystem for Linux |
-| [7] Claude for Bug Bounty | AI skills + Caido integration |
+| [7] Claude for Bug Bounty | [Separate skill set](setup/install_skills.sh) for Claude Code and Pi |
 | [8] macOS Setup | macOS environment setup |
+
+Option 7 installs [`xp`](setup/Skills/xp/SKILL.md), [`tmux-pilot`](setup/Skills/tmux-pilot/SKILL.md), [`security-audit`](setup/Skills/security-audit/SKILL.md) and [`web-browser`](setup/Skills/web-browser/SKILL.md).
 
 **Order matters:** run system setup (1/2/3/6) before dev env (5) or hacktools (4).
 
