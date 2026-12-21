@@ -1,9 +1,10 @@
 """Explicit offline import of one bounded, exclusive Codex token_count stream."""
 
 import json
+import re
 from pathlib import Path
 
-from stage_usage import event_ids
+from stage_usage import event_ids, label
 
 
 def counts(record):
@@ -17,7 +18,16 @@ def counts(record):
     return values
 
 
-def import_window(path, data, entries):
+def matches_binding(item, entry, data, window):
+    attempt = item.get("attempt", 0)
+    return (item.get("spec", data["spec"]) == window["spec"]
+            and item.get("ticket", data.get("ticket")) == window["ticket"]
+            and (item.get("revision") or item.get("head")) == window["revision"]
+            and item.get("stage") == entry.get("stage")
+            and type(attempt) is int and attempt == window["attempt"])
+
+
+def import_window(path, data, entries, originals):
     manual = data.get("local_usage")
     if path is None:
         return manual, None
@@ -32,10 +42,20 @@ def import_window(path, data, entries):
         reason = "unverified_binding"
         key = window["event"]
         entry, = [item for item in entries if key in event_ids(item)]
-        if (window["spec"] != data["spec"] or window["ticket"] != entry.get("ticket", data.get("ticket"))
-                or window["revision"] != (entry.get("revision") or entry.get("head"))
-                or type(window["attempt"]) is not int or window["attempt"] != entry["attempt"]):
+        ticket = entry.get("ticket", data.get("ticket"))
+        attempt = entry["attempt"]
+        revision = entry.get("revision") or entry.get("head")
+        if (not key.strip() or window["spec"] != data["spec"]
+                or not isinstance(ticket, str) or not re.fullmatch(r"#?[0-9]+", ticket) or window["ticket"] != ticket
+                or not label(revision) or window["revision"] != revision
+                or type(attempt) is not int or attempt < 0
+                or type(window["attempt"]) is not int or window["attempt"] != attempt):
             return manual, reason
+        # Attribution filters and restart deduplication may hide conflicting claims.
+        aliases = set(event_ids(entry))
+        for item in originals:
+            if aliases.intersection(event_ids(item)) and not matches_binding(item, entry, data, window):
+                return manual, reason
         samples = dict(manual) if isinstance(manual, dict) else {}
         if any(alias in samples for alias in event_ids(entry)):
             return manual, "manual_conflict"

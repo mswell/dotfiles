@@ -961,7 +961,7 @@ def summarize_metrics(data, codex_window=None):
         "regressions": all_regressions,
     }
 
-    samples, status = import_window(codex_window, data, usage_events.values())
+    samples, status = import_window(codex_window, data, usage_events.values(), raw_entries)
     return {
         "spec": spec,
         "mode": "read_only",

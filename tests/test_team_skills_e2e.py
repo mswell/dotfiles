@@ -860,6 +860,31 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             self.assertEqual(row[key], sample[key])
         self.assertEqual(row["total_tokens"], 120)
 
+        def assert_unverified(script, data, **changes):
+            self.write_json(path.name, dict(window, **changes))
+            report = run(script, data, *options)
+            self.assertEqual(report["stage_usage"]["codex_import"], "unverified_binding")
+            self.assertTrue(all(row["total_tokens"] is None for row in report["stage_usage"]["rows"]))
+            if "execution_usage" in report:
+                self.assertEqual(report["execution_usage"]["token_coverage"], "0/1")
+
+        event = baseline[0]["entries"][0]
+        for ticket, attempt, requested in [(None, 0, 0), ("#201", -1, -1), ("#201", False, 0)]:
+            with self.subTest(ticket=ticket, attempt=attempt):
+                data = dict(spec="#88", entries=[dict(event, attempt=attempt)])
+                if ticket:
+                    data["ticket"] = ticket
+                assert_unverified("summarize_metrics", data, ticket=ticket, attempt=requested)
+
+        for script, field, data in [("check_dossier", "comments", case),
+                                    ("summarize_metrics", "entries", baseline[0])]:
+            verification = data[field][1]
+            conflict = dict(verification, ticket="#202")
+            for pair in ([verification, conflict], [conflict, verification]):
+                with self.subTest(script=script, first=pair[0].get("ticket")):
+                    assert_unverified(script, dict(data, **{field: pair}), event="c-verify-b1")
+
+        self.write_json(path.name, window)
         manual = {"local_usage": {"123": dict(sample, source="manual", input_tokens=200)}}
         unchanged, conflict, executions, _ = replay(manual, *options)
         self.assertEqual(unchanged, baseline)

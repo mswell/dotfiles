@@ -449,7 +449,7 @@ def check_dossier(case, codex_window=None):
                 review_modalities[modality] += 1
 
     merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
-    samples, status = import_window(codex_window, case, entries)
+    samples, status = import_window(codex_window, case, entries, comments)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count
     legacy_count = sum(1 for entry in entries if entry["legacy"])
