@@ -1147,8 +1147,10 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                      dict(review, id="kept", findings=["other"])]
         # A record from outside the round does not compete, and an omitted attempt means attempt 0.
         foreign = dict(review, id="foreign", author="someone-else", findings=["other"])
+        elsewhere = dict(review, id="elsewhere", pr="#999", findings=["other"])
         unstated = {key: value for key, value in review.items() if key != "attempt"}
-        for comments in ([review, verification, foreign], [unstated, verification]):
+        for comments in ([review, verification, foreign], [review, verification, elsewhere],
+                         [unstated, verification]):
             self.assertEqual(replay([ours], comments=comments)[0], bound_both)
             raw = run("summarize_metrics", dict(case, entries=comments), [ours])
             self.assertEqual([item["status"] for item in raw["stage_usage"]["codex_import"]["bounds"]],

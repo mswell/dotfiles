@@ -177,7 +177,9 @@ def bind_bounds(window, data, entries, originals, samples):
                     and (item.get("revision") or item.get("head")) == window["revision"]
                     and type(item.get("attempt", 0)) is int and item.get("attempt", 0) == window["attempt"])
 
-        candidates = [entry for entry in entries if claims(entry)]
+        # An event counts only if every original record behind it belongs to this round.
+        candidates = [entry for entry in entries if claims(entry) and all(
+            attributable(item, data) for item in originals if set(event_ids(entry)).intersection(event_ids(item)))]
         # Deduplication may hide an original record that claims the same stage under another event.
         aliases = set(event_ids(candidates[0])) if len(candidates) == 1 else set()
         rivals = [item for item in originals
