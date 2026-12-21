@@ -889,6 +889,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                     with self.subTest(script=script, first=pair[0] == verification, conflict=conflict):
                         assert_unverified(script, dict(data, **{field: pair}), event="c-verify-b1")
 
+        no_stage = {key: value for key, value in event.items() if key != "stage"}
+        assert_unverified("summarize_metrics", dict(baseline[0], entries=[no_stage]))
         contradictory = dict(case["comments"][0], revision="b2")
         assert_unverified("check_dossier", dict(case, comments=[contradictory]))
         assert_unverified("summarize_metrics", dict(baseline[0], entries=[contradictory]), revision="b2")
