@@ -1115,7 +1115,10 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         # A claim for the same stage stays unattributed when malformed or beyond its own export.
         hidden = {key: value for key, value in ours["bounds"][0].items() if key != "end"}
         premature = dict(theirs, id=ours["id"], records=records[:1], bounds=[bound("delivery_review", 0, 2)])
-        for extra in (dict(theirs, bounds=[hidden]), premature, dict(ours, records=records[:1], bounds=[hidden])):
+        rival, beyond = bound("delivery_review", 0, 1), bound("delivery_review", 10, None)
+        for extra in (dict(theirs, bounds=[hidden]), premature, dict(ours, records=records[:1], bounds=[hidden]),
+                      dict(theirs, id=None, bounds=[rival]), dict(theirs, bounds=rival),
+                      dict(theirs, records=[], bounds=[beyond]), dict(ours, records=[], bounds=[beyond])):
             for streams in ([dict(ours, bounds=[ours["bounds"][0]]), extra],
                             [extra, dict(ours, bounds=[ours["bounds"][0]])]):
                 self.assertEqual(replay(streams)[0][0][3], "invalid_bounds" if extra is not premature

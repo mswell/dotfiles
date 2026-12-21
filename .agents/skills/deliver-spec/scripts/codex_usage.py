@@ -87,16 +87,19 @@ def bind(window, key, data, entries, originals, samples):
 def bind_bounds(window, data, entries, originals, samples):
     """Bind stage bounds recorded before their comments to the one matching confirmed event."""
     # Exports sharing a private stream id are one stream; a malformed export taints only its stream.
-    streams, flags = {}, {}
+    streams, flags, malformed = {}, {}, []
     for export in window["streams"]:
-        name = export.get("id") if isinstance(export, dict) else None
+        export = export if isinstance(export, dict) else {}
+        name, records, bounds = export.get("id"), export.get("records"), export.get("bounds")
+        bounds = bounds if isinstance(bounds, list) else [bounds]
         if not isinstance(name, str) or not name:
+            # Claims in an unidentified export still name their stage.
+            malformed.extend(item for item in bounds if isinstance(item, dict))
             continue
-        stream = streams.setdefault(name, dict(records=None, bounds=[], malformed=[]))
-        records, bounds = export.get("records"), export.get("bounds")
-        if not isinstance(records, list) or not isinstance(bounds, list):
+        stream = streams.setdefault(name, dict(records=None, bounds=[]))
+        if not isinstance(records, list) or not isinstance(export.get("bounds"), list):
             flags[name] = "invalid_bounds"
-            records, bounds = [], bounds if isinstance(bounds, list) else []
+            records = []
         elif stream["records"] is None:
             stream["records"] = records
         else:
@@ -110,13 +113,13 @@ def bind_bounds(window, data, entries, originals, samples):
         for item in bounds:
             # Each bound is checked against the records of its own export, never a later one.
             if (isinstance(item, dict) and all(field in item for field in KEY_FIELDS + ("start", "end"))
-                    and type(item["start"]) is int and (item["end"] is None or type(item["end"]) is int)):
+                    and type(item["start"]) is int and (type(item["end"]) is int or (
+                        item["end"] is None and 0 <= item["start"] < len(records)))):
                 stream["bounds"].append(dict(item, records=records))
             else:
                 flags[name] = "invalid_bounds"
-                # A malformed claim that still names its stage keeps that stage unattributed.
-                if isinstance(item, dict) and all(field in item for field in KEY_FIELDS):
-                    stream["malformed"].append(dict(item, start=None, end=None, records=[]))
+                if isinstance(item, dict):
+                    malformed.append(item)
 
     groups = {}
     for name, stream in streams.items():
@@ -135,10 +138,11 @@ def bind_bounds(window, data, entries, originals, samples):
                 other != key and start < end and item["start"] < stop for other, start, stop in spans)
             groups.setdefault(key, []).append((dict(item, stream=name),
                                                flags.get(name) or ("overlapping_bounds" if overlap else None)))
-        for item in stream["malformed"]:
-            if item["spec"] == data["spec"]:
-                groups.setdefault(json.dumps([item[field] for field in KEY_FIELDS]), []).append(
-                    (dict(item, stream=name), "invalid_bounds"))
+    # A malformed claim that still names its stage keeps that stage unattributed.
+    for item in malformed:
+        if all(field in item for field in KEY_FIELDS) and item["spec"] == data["spec"]:
+            groups.setdefault(json.dumps([item[field] for field in KEY_FIELDS]), []).append(
+                (dict(item, start=None, end=None, records=[], stream=None), "invalid_bounds"))
 
     report = []
     for copies in groups.values():
