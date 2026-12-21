@@ -113,8 +113,8 @@ def bind_bounds(window, data, entries, originals, samples):
         for item in bounds:
             # Each bound is checked against the records of its own export, never a later one.
             if (isinstance(item, dict) and all(field in item for field in KEY_FIELDS + ("start", "end"))
-                    and type(item["start"]) is int and (type(item["end"]) is int or (
-                        item["end"] is None and 0 <= item["start"] < len(records)))):
+                    and type(item["start"]) is int and 0 <= item["start"] < len(records)
+                    and (item["end"] is None or type(item["end"]) is int and item["start"] < item["end"] < len(records))):
                 stream["bounds"].append(dict(item, records=records))
             else:
                 flags[name] = "invalid_bounds"
@@ -125,8 +125,7 @@ def bind_bounds(window, data, entries, originals, samples):
     for name, stream in streams.items():
         keyed = [(json.dumps([item[field] for field in KEY_FIELDS]), item) for item in stream["bounds"]]
         # Only a valid closed copy from the same baseline closes an open bound; otherwise it may still be running.
-        resolved = {(key, item["start"]) for key, item in keyed
-                    if item["end"] is not None and 0 <= item["start"] < item["end"] < len(item["records"])}
+        resolved = {(key, item["start"]) for key, item in keyed if item["end"] is not None}
         spans = [(key, item["start"], math.inf if item["end"] is None else item["end"])
                  for key, item in keyed if item["end"] is not None or (key, item["start"]) not in resolved]
         for key, item in keyed:

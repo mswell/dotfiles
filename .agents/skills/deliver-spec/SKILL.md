@@ -438,6 +438,7 @@ At each stage start, add a bound with the spec, ticket, stage, revision, attempt
 On resume, keep the interrupted open bound; a new attempt or revision always gets its own bound.
 An open bound is resolved only by a valid closed copy in the same stream with the same baseline.
 Until then it overlaps everything after it in its stream and makes any other claim for the same stage conflict, so close an interrupted stage at the last record it may have used.
+A closing index marks when the stage stopped even if a gap or reset inside it leaves its counters unusable.
 
 ```json
 {"version":2,"streams":[{"id":"s1","records":[

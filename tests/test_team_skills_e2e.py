@@ -1095,10 +1095,15 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         # An unresolved open stage of another spec, or a separate export of the same stream, also overlaps.
         running = dict(ours, bounds=ours["bounds"] + [bound("delivery_review", 1, None, spec="#89")])
         self.assertEqual([item[3] for item in replay([running])[0]], ["overlapping_bounds"] * 2)
-        for start, end in [(3, 4), (1, 0)]:
+        for start, end, status in [(3, 4, "overlapping_bounds"), (1, 0, "invalid_bounds")]:
             rerun = dict(ours, bounds=[ours["bounds"][0], bound("delivery_review", 1, None, spec="#89"),
                                        bound("delivery_review", start, end, spec="#89")])
-            self.assertEqual([item[3] for item in replay([rerun])[0]], ["overlapping_bounds"])
+            self.assertEqual([item[3] for item in replay([rerun])[0]], [status])
+        # A competing closed claim outside its export taints the shared stream, not independent ones.
+        negative = dict(ours, bounds=[bound("delivery_review", 1, 3), bound("delivery_review", 1, -1, spec="#89")])
+        self.assertEqual([item[3] for item in replay([negative, theirs])[0]], ["invalid_bounds"])
+        self.assertEqual([item[3] for item in replay([dict(ours, id="other", bounds=[negative["bounds"][1]]),
+                                                      ours])[0]], ["imported"] * 2)
         # Another unresolved claim for the same stage, in this stream or another, is a conflict.
         claim = bound("delivery_review", 0, None)
         for streams in ([dict(ours, bounds=[ours["bounds"][0], claim])],
@@ -1121,8 +1126,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                       dict(theirs, records=[], bounds=[beyond]), dict(ours, records=[], bounds=[beyond])):
             for streams in ([dict(ours, bounds=[ours["bounds"][0]]), extra],
                             [extra, dict(ours, bounds=[ours["bounds"][0]])]):
-                self.assertEqual(replay(streams)[0][0][3], "invalid_bounds" if extra is not premature
-                                 else "conflicting_bounds")
+                self.assertEqual(replay(streams)[0][0][3], "invalid_bounds")
         self.assertEqual(replay([premature, dict(ours, bounds=[])])[0][0][3], "invalid_bounds")
         tainted, totals, _, _ = replay([dict(ours, bounds=ours["bounds"] + [None])])
         self.assertEqual([item[3] for item in tainted], ["invalid_bounds"] * 2)
