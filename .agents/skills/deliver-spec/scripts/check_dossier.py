@@ -8,7 +8,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from codex_usage import import_window
-from stage_usage import conflicting_results, event_ids, is_dossier_comment, stage_usage, usage_lines
+from stage_usage import conflicting_ids, event_ids, is_dossier_comment, stage_usage, usage_lines
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -394,7 +394,7 @@ def check_dossier(case, codex_window=None):
     seen_keys = {}
     deduplicated = 0
     ignored_unattributed = 0
-    ambiguous_ids = conflicting_results(comments)
+    ambiguous_ids = set()
 
     for index, comment in enumerate(comments):
         loc = f"comments[{index}]"
@@ -440,6 +440,7 @@ def check_dossier(case, codex_window=None):
 
     merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
     # Preserve collisions for downstream readers without copying excluded comments.
+    ambiguous_ids |= conflicting_ids(entries, comments)
     for entry in entries:
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True

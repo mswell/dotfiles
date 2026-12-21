@@ -40,18 +40,35 @@ def event_ids(entry):
     return [str(key) for key in events if type(key) in (str, int)]
 
 
-def conflicting_results(items):
-    """Pending reservations can resume, but completed snapshots must agree."""
-    results = {}
+def conflicting_ids(entries, originals):
+    """IDs of events whose original snapshots disagree, across shared and merged IDs.
+
+    Identical content under different IDs is one event, and reports merge equivalent
+    records, so a conflict recorded under any alias must reach every alias regardless of
+    input order. Pending reservations can still resume.
+    """
+    def snapshot(item):
+        return json.dumps({key: value for key, value in item.items() if key not in ("id", "duplicate_ids")},
+                          sort_keys=True, default=str)
+
+    originals = [item for item in originals if isinstance(item, dict)]
+    links = [{("id", key) for key in event_ids(item)} for item in entries if isinstance(item, dict)]
+    links += [{("id", key) for key in event_ids(item)} | {("snapshot", snapshot(item))} for item in originals]
+    groups = []
+    for tokens in links:
+        for group in [group for group in groups if group & tokens]:
+            groups.remove(group)
+            tokens |= group
+        groups.append(tokens)
     conflicts = set()
-    for item in items:
-        if (not isinstance(item, dict) or item.get("stage") != "correction_reservation"
-                or item.get("executed") is not True):
-            continue
-        result = (item.get("resulting_head"), item.get("evidence"), item.get("verdict"), item.get("disposition"))
-        for alias in event_ids(item):
-            if results.setdefault(alias, result) != result:
-                conflicts.add(alias)
+    for group in groups:
+        completed = {
+            snapshot(item) for item in originals
+            if ("snapshot", snapshot(item)) in group
+            and not (item.get("stage") == "correction_reservation" and item.get("executed") is not True)
+        }
+        if len(completed) > 1:
+            conflicts |= {value for kind, value in group if kind == "id"}
     return conflicts
 
 

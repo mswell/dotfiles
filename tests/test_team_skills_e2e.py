@@ -9,6 +9,7 @@ GitHub state machine without publishing real PRs or making network calls.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import shutil
@@ -915,6 +916,23 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         pending = dict(completed, executed=False, resulting_head=None)
         resumed = run("summarize_metrics", dict(case, entries=[pending, completed]), *options)
         self.assertEqual(resumed["stage_usage"]["codex_import"], "imported")
+
+        # A conflict under any alias of a merged event reaches every alias in both reports.
+        for group in ([verification, dict(verification, id="other"), dict(verification, evidence="incompatible")],
+                      [completed, dict(completed, id="other", resulting_head="b3")]):
+            for items in itertools.permutations(group):
+                for alias in ("other", "c-verify-b1"):
+                    with self.subTest(items=items, alias=alias):
+                        self.write_json(path.name, dict(window, event=alias))
+                        dossier = run("check_dossier", dict(case, comments=list(items)), *options)
+                        for report in (dossier, run("summarize_metrics", dossier, *options),
+                                       run("summarize_metrics", dict(case, entries=list(items)), *options)):
+                            self.assertEqual(report["stage_usage"]["codex_import"], "unverified_binding")
+        copy = [verification, dict(verification, id="other")]
+        self.write_json(path.name, dict(window, event="other"))
+        dossier = run("check_dossier", dict(case, comments=copy), *options)
+        for report in (dossier, run("summarize_metrics", dict(case, entries=copy), *options)):
+            self.assertEqual(report["stage_usage"]["codex_import"], "imported")
 
         no_stage = {key: value for key, value in event.items() if key != "stage"}
         assert_unverified("summarize_metrics", dict(baseline[0], entries=[no_stage]))

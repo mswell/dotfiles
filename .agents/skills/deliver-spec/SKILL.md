@@ -426,6 +426,7 @@ This synthetic version 1 window shows the export format.
 
 The reader subtracts cumulative counts and reports `stage_usage.codex_import` locally.
 The reader rejects invalid tickets, invalid attempts and conflicting event bindings before counting tokens, even if the report filters or deduplicates the conflicting record.
+Both reports treat records with identical content under different IDs as one event, so a conflict recorded under any of its IDs rejects the import for every ID, in any input order.
 Existing manual samples take precedence on conflict.
 The reader scans no sessions and writes no state.
 Delete the private export when finished replaying it.

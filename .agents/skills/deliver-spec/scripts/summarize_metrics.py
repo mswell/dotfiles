@@ -11,7 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 from check_dossier import equivalence_key
 from codex_usage import import_window
-from stage_usage import conflicting_results, event_ids, public_alias, execution_usage, stage_usage, usage_lines
+from stage_usage import conflicting_ids, event_ids, public_alias, execution_usage, stage_usage, usage_lines
 
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
@@ -508,8 +508,6 @@ def summarize_metrics(data, codex_window=None):
     seen_entry_semantics = set()
     finding_entries = []
     usage_events = {}
-    bindings = {}
-    ambiguous_ids = conflicting_results(raw_entries)
     unique_entries = []
     dossier_duplicates_removed = 0
 
@@ -541,11 +539,6 @@ def summarize_metrics(data, codex_window=None):
             # Verdict, disposition and failure class can change as the same attempt completes.
             semantic_key = semantic_key[:6]
         usage_key = (semantic_key, None if reservation else equivalence_key(clean_entry))
-        # Keep conflicting evidence visible to import even if ID deduplication drops it.
-        if codex_window is not None:
-            for alias in event_ids(clean_entry):
-                if bindings.setdefault(alias, usage_key) != usage_key:
-                    ambiguous_ids.add(alias)
         # A resumed reservation can supply proof of execution after the first snapshot.
         if (reservation and usage_key in usage_events
                 and clean_entry.get("executed") is True and is_nonempty_str(clean_entry.get("resulting_head"))):
@@ -968,6 +961,8 @@ def summarize_metrics(data, codex_window=None):
         "regressions": all_regressions,
     }
 
+    # Keep conflicting evidence visible to import even if deduplication drops it.
+    ambiguous_ids = conflicting_ids(usage_events.values(), raw_entries)
     for event in usage_events.values():
         if ambiguous_ids.intersection(event_ids(event)):
             event["ambiguous_binding"] = True
