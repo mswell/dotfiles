@@ -8,12 +8,14 @@ import sys
 
 sys.dont_write_bytecode = True
 from codex_usage import import_window
-from stage_usage import conflicting_ids, event_ids, is_dossier_comment, stage_usage, usage_lines
+from plan_next_action import MAX_CORRECTION_ATTEMPTS
+from stage_usage import conflicting_ids, event_ids, is_dossier_comment, label, stage_usage, usage_lines
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
 VALID_VERDICTS = ("PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE")
 VALID_STAGES = ("delivery_review", "verification", "correction_reservation", "correction_outcome", "pause", "merge_intent")
+CORRECTION_STAGES = ("correction_reservation", "correction_outcome")
 VALID_HANDOFF_PHASES = ("initial_delivery", "resume", "correction", "verification")
 
 FORBIDDEN_PRIVATE_KEYS = frozenset(
@@ -289,12 +291,24 @@ def normalize_verification(comment, loc, current_head, errors):
     }
 
 
+def is_revision_label(value):
+    return label(value) and not re.fullmatch(
+        r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", value, re.IGNORECASE
+    )
+
+
 def normalize_other_stage(comment, loc, current_head, errors):
     stage = comment.get("stage")
     if stage not in VALID_STAGES:
         errors.append(f"{loc}.stage: expected one of {VALID_STAGES}")
     head = comment.get("head")
-    return {
+    if stage in CORRECTION_STAGES and head is None:
+        revision = comment.get("revision")
+        if is_revision_label(revision):
+            head = revision
+        elif stage == "correction_outcome" and is_revision_label(comment.get("resulting_head")):
+            head = comment["resulting_head"]
+    entry = {
         "id": comment.get("id"),
         "stage": stage,
         "attempt": comment.get("attempt", 0),
@@ -308,6 +322,40 @@ def normalize_other_stage(comment, loc, current_head, errors):
         "limits": list(comment.get("limits", [])) if isinstance(comment.get("limits"), list) else [],
         "duplicate_ids": [],
     }
+    if stage in CORRECTION_STAGES:
+        ticket = comment.get("ticket")
+        if isinstance(ticket, str) and re.fullmatch(r"#?[0-9]+", ticket):
+            entry["ticket"] = ticket
+        if comment.get("disposition") in ("interrupted", "stale", "blocked"):
+            entry["executed"] = False
+        elif isinstance(comment.get("executed"), bool):
+            entry["executed"] = comment["executed"]
+        if is_revision_label(comment.get("resulting_head")):
+            entry["resulting_head"] = comment["resulting_head"]
+    return entry
+
+
+def correction_outcome_is_unbound(comment, entry, expected_pr):
+    pr = comment.get("pr")
+    if not is_nonempty_str(pr) or pr != expected_pr:
+        return True
+    legacy = comment.get("legacy") is True
+    attempt = comment.get("attempt")
+    if not legacy and (type(attempt) is not int or not 1 <= attempt <= MAX_CORRECTION_ATTEMPTS):
+        return True
+    if (not legacy or "disposition" in comment) and comment.get("disposition") not in ("success", "stale", "blocked"):
+        return True
+    if "executed" in comment and not isinstance(comment["executed"], bool):
+        return True
+    resulting_head = comment.get("resulting_head")
+    head = entry["head"]
+    if resulting_head is not None:
+        return head is not None and head != resulting_head
+    if entry.get("executed") is not False and (
+        entry.get("executed") is True or entry.get("disposition") == "success"
+    ):
+        return not (legacy and is_revision_label(head))
+    return False
 
 
 def equivalence_key(entry):
@@ -325,6 +373,8 @@ def equivalence_key(entry):
             "criteria": entry.get("criteria"),
             "findings": entry.get("findings"),
             "disposition": entry.get("disposition"),
+            "correction": [entry.get("executed"), entry.get("resulting_head")]
+            if entry.get("stage") in CORRECTION_STAGES else None,
             "evidence": entry.get("evidence"),
             "gaps": entry.get("gaps"),
             "limits": entry.get("limits"),
@@ -382,6 +432,7 @@ def check_dossier(case, codex_window=None):
         verifier_isolation_available = harness["verifier_isolation_available"]
 
     scope = validate_authorized_scope(case, errors)
+    expected_pr = case.get("pr") or (scope.get("pr") if scope is not None else None)
     handoff_count = validate_handoffs(case, scope, errors)
 
     comments = case.get("comments")
@@ -395,6 +446,7 @@ def check_dossier(case, codex_window=None):
     deduplicated = 0
     ignored_unattributed = 0
     ambiguous_ids = set()
+    correction_attempts = {}
 
     for index, comment in enumerate(comments):
         loc = f"comments[{index}]"
@@ -420,7 +472,19 @@ def check_dossier(case, codex_window=None):
         if stage in ("delivery_review", "verification") and comment.get("executed") is False:
             entry["executed"] = False
 
-        if comment.get("ambiguous_binding") or comment.get("revision", entry["head"]) != entry["head"]:
+        if stage in CORRECTION_STAGES and type(attempt) is int:
+            pr = comment.get("pr")
+            if not is_nonempty_str(pr):
+                pr = expected_pr
+            if pr is None or isinstance(pr, str):
+                correction_attempts.setdefault((pr, attempt), []).append((entry, comment.get("input_head")))
+
+        unbound_outcome = stage == "correction_outcome" and correction_outcome_is_unbound(comment, entry, expected_pr)
+        if (unbound_outcome or comment.get("ambiguous_binding")
+                or comment.get("revision", entry["head"]) != entry["head"]
+                or (stage in CORRECTION_STAGES and comment.get("resulting_head") is not None
+                    and "resulting_head" not in entry)):
+            entry["ambiguous_binding"] = True
             ambiguous_ids.update(event_ids(comment))
         key = equivalence_key(entry)
         if key in seen_keys:
@@ -447,6 +511,31 @@ def check_dossier(case, codex_window=None):
     merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
     # Preserve collisions for downstream readers without copying excluded comments.
     ambiguous_ids |= conflicting_ids(entries, comments)
+    for snapshots in correction_attempts.values():
+        input_heads = {head for _, head in snapshots if is_nonempty_str(head)}
+        resulting_heads = set()
+        execution_facts = set()
+        for entry, _ in snapshots:
+            resulting_head = entry.get("resulting_head")
+            if entry["stage"] == "correction_outcome":
+                executed = entry.get("executed", True if entry.get("disposition") == "success" else None)
+                # Legacy outcomes can identify their resulting revision with head alone.
+                if executed is True and not resulting_head:
+                    resulting_head = entry["head"]
+                execution_facts.add(executed)
+            elif entry.get("executed") is True and resulting_head:
+                execution_facts.add(True)
+            if is_nonempty_str(resulting_head):
+                resulting_heads.add(resulting_head)
+        # A pending reservation can resume. A definitive outcome cannot contradict another one.
+        unbound_outcome = any(
+            entry["stage"] == "correction_outcome" and entry.get("ambiguous_binding")
+            for entry, _ in snapshots
+        )
+        if (unbound_outcome or len(input_heads) > 1 or len(resulting_heads) > 1
+                or {True, False}.issubset(execution_facts)):
+            for entry, _ in snapshots:
+                ambiguous_ids.update(event_ids(entry))
     for entry in entries:
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True

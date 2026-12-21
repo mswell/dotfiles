@@ -34,6 +34,117 @@ class DeliverSpecDossierTest(unittest.TestCase):
     def load_fixture(self, name):
         return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
+    def correction_case(self):
+        case = self.load_fixture("reviewer-unavailable-isolated-verifier.json")
+        context = {key: case[key] for key in ("spec", "ticket", "pr")}
+        parent = dict(context, id="p", author="deliver-spec-bot", stage="correction_outcome",
+                      attempt=1, input_head="b1", head="b2", resulting_head="b2",
+                      disposition="success", executed=True)
+        child = dict(case["comments"][1], id="c", attempt=1, head="b2")
+        case["current_head"] = "b2"
+        case["comments"] = [parent, child]
+        case["local_usage"] = {
+            "p": dict(revision="b2", scope="exclusive", input_tokens=100, output_tokens=0),
+            "c": dict(revision="b2", scope="exclusive", input_tokens=16, output_tokens=0, parent_id="p"),
+        }
+        return case
+
+    def correction_metrics(self, case, entries, *, reconstructed=False):
+        data = {key: case[key] for key in ("spec", "ticket", "pr", "orchestration_identities", "local_usage")
+                if key in case}
+        if reconstructed:
+            # check_dossier already filters authorship and omits raw identities from its entries.
+            data.pop("orchestration_identities")
+        result = subprocess.run(
+            [sys.executable, str(CHECK.with_name("summarize_metrics.py")),
+             str(self.write_case(dict(data, entries=entries))), "--json"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metrics = json.loads(result.stdout)
+        usage = metrics["execution_usage"]
+        return (metrics["delivery_outcome"]["executed_corrections"]["numerator"],
+                usage["executions"], usage["total_tokens"], usage["token_coverage"])
+
+    def reconstructed_entries(self, case):
+        result = self.run_check(self.write_case(case), as_json=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["entries"]
+
+    def test_correction_execution_usage_survives_dossier_reconstruction(self):
+        for shape in ("canonical", "legacy_reservation", "legacy_outcome", "legacy_success"):
+            with self.subTest(shape=shape):
+                case = self.correction_case()
+                parent = case["comments"][0]
+                if shape != "canonical":
+                    parent["legacy"] = True
+                    parent.pop("input_head")
+                if shape == "legacy_reservation":
+                    parent.update(stage="correction_reservation", disposition="reserved",
+                                  revision=parent.pop("head"))
+                if shape == "legacy_outcome":
+                    parent.pop("disposition")
+                if shape == "legacy_success":
+                    parent.pop("executed")
+                expected = (1, 2, 116, "2/2")
+                self.assertEqual(self.correction_metrics(case, case["comments"]), expected)
+                entries = self.reconstructed_entries(case)
+                self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), expected)
+
+    def test_dossier_correction_nonexecution_does_not_credit_child(self):
+        for change in ({"disposition": "blocked"}, {"executed": False},
+                       {"stage": "correction_reservation", "executed": False}):
+            with self.subTest(change=change):
+                case = self.correction_case()
+                case["comments"][0].update(change)
+                expected = (0, 1, None, "0/1")
+                self.assertEqual(self.correction_metrics(case, case["comments"]), expected)
+                entries = self.reconstructed_entries(case)
+                self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), expected)
+
+    def test_dossier_correction_conflicting_event_does_not_credit_tree(self):
+        for reverse in (False, True):
+            for changes in ({"resulting_head": "b3"}, {"id": "q", "resulting_head": "b3"},
+                            {"id": "q", "disposition": "blocked"}, {"id": "q", "executed": False},
+                            {"id": "q", "input_head": "b0"},
+                            {"id": "q", "legacy": True, "head": "b3", "input_head": None,
+                             "resulting_head": None},
+                            {"id": "q", "stage": "correction_reservation", "input_head": "b0",
+                             "disposition": "reserved", "executed": False, "resulting_head": None},
+                            {"author": "outsider"}, {"pr": "#999"}):
+                with self.subTest(reverse=reverse, changes=changes):
+                    case = self.correction_case()
+                    case["comments"].insert(1, dict(case["comments"][0], **changes))
+                    if reverse:
+                        case["comments"].reverse()
+                    entries = self.reconstructed_entries(case)
+                    bound = [entry for entry in entries
+                             if entry["id"] == "p" or "p" in entry["duplicate_ids"]]
+                    self.assertTrue(bound)
+                    self.assertTrue(all(entry.get("ambiguous_binding") is True for entry in bound))
+                    self.assertEqual(self.correction_metrics(case, entries, reconstructed=True),
+                                     (0, 1, None, "0/1"))
+
+    def test_reconstructed_blocked_reservation_does_not_override_disposition(self):
+        case = self.correction_case()
+        case["comments"][0].update(stage="correction_reservation", disposition="blocked")
+        entries = self.reconstructed_entries(case)
+        self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), (0, 1, None, "0/1"))
+
+    def test_correction_reconstruction_omits_raw_identity_and_private_revision_metadata(self):
+        case = self.correction_case()
+        case["orchestration_identities"].append("agent@example.invalid")
+        case["comments"][0].update(author="agent@example.invalid",
+                                   input_head="/Users/fixture/private-project",
+                                   resulting_head="agent@example.invalid")
+        for result in ("agent@example.invalid", "cafef00d-dead-beef-cafe-cafebad00000"):
+            with self.subTest(result=result):
+                case["comments"][0]["resulting_head"] = result
+                serialized = json.dumps(self.reconstructed_entries(case))
+                self.assertNotIn(result, serialized)
+                self.assertNotIn("agent@example.invalid", serialized)
+                self.assertNotIn("/Users/fixture/private-project", serialized)
+
     def test_reviewer_unavailable_with_isolated_verifier_available_is_eligible(self):
         result = self.run_check(FIXTURES / "reviewer-unavailable-isolated-verifier.json", as_json=True)
         self.assertEqual(result.returncode, 0, result.stderr)

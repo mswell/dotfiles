@@ -585,6 +585,9 @@ def summarize_metrics(data, codex_window=None):
     reserved_pairs = {}
     executed_pairs = {}
     explicitly_interrupted_pairs = set()
+    ambiguous_ids = {
+        key for entry in finding_entries if entry.get("ambiguous_binding") for key in event_ids(entry)
+    }
 
     human_intervention_tickets = set()
     human_intervention_events = 0
@@ -634,14 +637,18 @@ def summarize_metrics(data, codex_window=None):
         if stage == "correction_reservation" and tid:
             pair = (tid, attempt if attempt is not None else 1)
             reserved_pairs[pair] = entry
-            if entry.get("executed") is True and is_nonempty_str(entry.get("resulting_head")):
+            if entry.get("ambiguous_binding") or ambiguous_ids.intersection(event_ids(entry)):
+                explicitly_interrupted_pairs.add(pair)
+            elif entry.get("executed") is True and is_nonempty_str(entry.get("resulting_head")):
                 executed_pairs.setdefault(pair, entry)
             elif entry.get("executed") is False or disposition in ("interrupted", "stale", "blocked"):
                 explicitly_interrupted_pairs.add(pair)
 
         if stage == "correction_outcome" and tid:
             pair = (tid, attempt if attempt is not None else 1)
-            if disposition in ("interrupted", "stale", "blocked") or entry.get("executed") is False:
+            if (entry.get("ambiguous_binding") or ambiguous_ids.intersection(event_ids(entry))
+                    or disposition in ("interrupted", "stale", "blocked")
+                    or entry.get("executed") is False):
                 explicitly_interrupted_pairs.add(pair)
             elif disposition == "success" or (
                 entry.get("executed") is True
