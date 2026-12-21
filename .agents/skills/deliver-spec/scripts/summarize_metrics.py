@@ -9,7 +9,10 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
-from check_dossier import equivalence_key
+from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correction_attempt_is_ambiguous,
+                           correction_execution, correction_head, correction_is_from_other_pr,
+                           correction_outcome_is_unbound,
+                           correction_replay_snapshot, correction_revisions_conflict, equivalence_key)
 from codex_usage import import_window
 from stage_usage import conflicting_ids, event_ids, public_alias, execution_usage, stage_usage, usage_lines
 
@@ -459,6 +462,46 @@ def finding_attribution(entries, samples, regressions):
     return result
 
 
+def bind_correction(raw, entry, data, attempts):
+    stage = raw.get("stage")
+    ticket = as_clean_str(raw.get("ticket"))
+    attempt = raw.get("attempt", 0)
+    scope = data.get("authorized_scope")
+    scope_pr = scope.get("pr") if isinstance(scope, dict) else None
+    expected_pr = data.get("pr") or scope_pr
+    unscoped = "pr" not in data and "authorized_scope" not in data and "ticket" not in data
+    if unscoped:
+        # Historical metrics inputs cover multiple tickets and carry PRs per entry.
+        expected_pr = raw.get("pr")
+    if correction_is_from_other_pr(raw, expected_pr) or data.get("ticket", ticket) != ticket:
+        # A different PR or ticket cannot veto this attempt unless the replay shares an event ID.
+        entry["ambiguous_binding"] = True
+        return
+    if stage == "correction_outcome":
+        revision_only = (unscoped and is_nonempty_str(raw.get("revision"))
+                         and not {"legacy", "head", "resulting_head", "input_head", "executed"}.intersection(raw)
+                         and raw.get("disposition") == "success" and type(attempt) is int
+                         and 1 <= attempt <= MAX_CORRECTION_ATTEMPTS)
+        if revision_only and "pr" not in raw:
+            # Without a PR this old outcome cannot establish execution or veto a reservation.
+            entry["ambiguous_binding"] = True
+            return
+        if revision_only and is_nonempty_str(expected_pr):
+            entry["head"] = entry["revision"]
+        elif correction_outcome_is_unbound(raw, expected_pr):
+            entry["ambiguous_binding"] = True
+        effective_head = correction_head(entry)
+        if effective_head is not None:
+            entry["head"] = effective_head
+        entry.setdefault("attempt", 0)
+    elif correction_revisions_conflict(raw, correction_head(raw)):
+        entry["ambiguous_binding"] = True
+    if correction_execution(raw) is False:
+        entry["executed"] = False
+    if type(attempt) is int:
+        attempts.setdefault((ticket, attempt), []).append((entry, raw.get("input_head")))
+
+
 def summarize_metrics(data, codex_window=None):
     if not isinstance(data, dict):
         raise ValueError("Input must be a JSON object")
@@ -507,6 +550,7 @@ def summarize_metrics(data, codex_window=None):
     seen_entry_ids = set()
     seen_entry_semantics = set()
     finding_entries = []
+    correction_attempts = {}
     usage_events = {}
     unique_entries = []
     dossier_duplicates_removed = 0
@@ -520,6 +564,8 @@ def summarize_metrics(data, codex_window=None):
 
         clean_entry = sanitize_value(raw_entry, hygiene)
         finding_entries.append(clean_entry)
+        if clean_entry.get("stage") in CORRECTION_STAGES:
+            bind_correction(raw_entry, clean_entry, data, correction_attempts)
         entry_id = as_clean_str(clean_entry.get("id"))
         semantic_key = (
             spec,
@@ -527,7 +573,7 @@ def summarize_metrics(data, codex_window=None):
             as_clean_str(clean_entry.get("pr")),
             as_clean_str(clean_entry.get("revision") or clean_entry.get("head")),
             as_clean_str(clean_entry.get("stage")),
-            clean_entry.get("attempt"),
+            json.dumps(clean_entry.get("attempt"), sort_keys=True),
             as_clean_str(clean_entry.get("verdict")),
             as_clean_str(clean_entry.get("disposition")),
             as_clean_str(clean_entry.get("failure_class")),
@@ -580,9 +626,20 @@ def summarize_metrics(data, codex_window=None):
     reserved_pairs = {}
     executed_pairs = {}
     explicitly_interrupted_pairs = set()
+    collisions = conflicting_ids(usage_events.values(), raw_entries, correction_replay_snapshot)
     ambiguous_ids = {
         key for entry in finding_entries if entry.get("ambiguous_binding") for key in event_ids(entry)
     }
+    ambiguous_attempts = set()
+    for pair, snapshots in correction_attempts.items():
+        if correction_attempt_is_ambiguous(snapshots, collisions):
+            ambiguous_attempts.add(pair)
+            for entry, _ in snapshots:
+                ambiguous_ids.update(event_ids(entry))
+    ambiguous_ids |= collisions
+    for event in usage_events.values():
+        if ambiguous_ids.intersection(event_ids(event)):
+            event["ambiguous_binding"] = True
 
     human_intervention_tickets = set()
     human_intervention_events = 0
@@ -630,9 +687,10 @@ def summarize_metrics(data, codex_window=None):
                     known_accepted_revisions.add(rev)
 
         if stage == "correction_reservation" and tid:
-            pair = (tid, attempt if attempt is not None else 1)
+            pair = (tid, attempt if type(attempt) is int else 1)
             reserved_pairs[pair] = entry
-            if entry.get("ambiguous_binding") or ambiguous_ids.intersection(event_ids(entry)):
+            if (pair in ambiguous_attempts or entry.get("ambiguous_binding")
+                    or ambiguous_ids.intersection(event_ids(entry))):
                 explicitly_interrupted_pairs.add(pair)
             elif entry.get("executed") is True and is_nonempty_str(entry.get("resulting_head")):
                 executed_pairs.setdefault(pair, entry)
@@ -640,8 +698,9 @@ def summarize_metrics(data, codex_window=None):
                 explicitly_interrupted_pairs.add(pair)
 
         if stage == "correction_outcome" and tid:
-            pair = (tid, attempt if attempt is not None else 1)
-            if (entry.get("ambiguous_binding") or ambiguous_ids.intersection(event_ids(entry))
+            pair = (tid, attempt if type(attempt) is int else 1)
+            if (pair in ambiguous_attempts or entry.get("ambiguous_binding")
+                    or ambiguous_ids.intersection(event_ids(entry))
                     or disposition in ("interrupted", "stale", "blocked")
                     or entry.get("executed") is False):
                 explicitly_interrupted_pairs.add(pair)
@@ -677,6 +736,16 @@ def summarize_metrics(data, codex_window=None):
         has_nonpassing_initial = any(not is_passing_verdict(e) for e in initial_verifications)
         if has_passing_initial and not has_nonpassing_initial:
             first_pass_tickets.append(tid)
+
+    for pair, entry in executed_pairs.items():
+        aliases = {
+            key
+            for snapshot, _ in correction_attempts.get(pair, [])
+            if snapshot["stage"] == "correction_outcome" and correction_execution(snapshot) is True
+            for key in event_ids(snapshot)
+        }
+        if aliases:
+            executed_pairs[pair] = dict(entry, duplicate_ids=sorted(aliases | set(event_ids(entry))))
 
     # Interrupted reservations separated from executed corrections
     interrupted_pairs = sorted(
@@ -968,11 +1037,6 @@ def summarize_metrics(data, codex_window=None):
         "regressions": all_regressions,
     }
 
-    # Keep conflicting evidence visible to import even if deduplication drops it.
-    ambiguous_ids = conflicting_ids(usage_events.values(), raw_entries)
-    for event in usage_events.values():
-        if ambiguous_ids.intersection(event_ids(event)):
-            event["ambiguous_binding"] = True
     samples, status = import_window(codex_window, data, usage_events.values(), raw_entries)
     return {
         "spec": spec,
