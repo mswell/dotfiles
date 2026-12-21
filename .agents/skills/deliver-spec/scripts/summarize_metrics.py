@@ -11,7 +11,8 @@ import sys
 sys.dont_write_bytecode = True
 from check_dossier import equivalence_key
 from codex_usage import import_window
-from stage_usage import conflicting_ids, event_ids, public_alias, execution_usage, stage_usage, usage_lines
+from stage_usage import (NON_EXECUTION_STAGES, conflicting_ids, event_ids, public_alias,
+                         execution_usage, stage_usage, usage_lines)
 
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
@@ -543,6 +544,10 @@ def summarize_metrics(data, codex_window=None):
         if (reservation and usage_key in usage_events
                 and clean_entry.get("executed") is True and is_nonempty_str(clean_entry.get("resulting_head"))):
             usage_events[usage_key].update(executed=True, resulting_head=clean_entry["resulting_head"])
+        if (usage_key in usage_events and clean_entry.get("stage") not in NON_EXECUTION_STAGES
+                and clean_entry.get("executed") is not False and usage_events[usage_key].get("executed") is False):
+            # A replay that may have run stays in coverage as an ambiguous execution.
+            usage_events[usage_key].pop("executed")
         if not entry_id or entry_id not in seen_entry_ids or (reservation and usage_key in usage_events):
             aliases = clean_entry.get("duplicate_ids")
             aliases = list(aliases) if isinstance(aliases, list) else []

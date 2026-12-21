@@ -417,13 +417,19 @@ def check_dossier(case, codex_window=None):
             entry = normalize_verification(comment, loc, current_head, errors)
         else:
             entry = normalize_other_stage(comment, loc, current_head, errors)
+        if stage in ("delivery_review", "verification") and comment.get("executed") is False:
+            entry["executed"] = False
 
         if comment.get("ambiguous_binding") or comment.get("revision", entry["head"]) != entry["head"]:
             ambiguous_ids.update(event_ids(comment))
         key = equivalence_key(entry)
         if key in seen_keys:
             deduplicated += 1
-            seen_keys[key]["duplicate_ids"].append(entry.get("id"))
+            event = seen_keys[key]
+            event["duplicate_ids"].append(entry.get("id"))
+            # Exclude an execution only when all snapshots explicitly report nonexecution.
+            if entry.get("executed") is not False:
+                event.pop("executed", None)
         else:
             seen_keys[key] = entry
             entries.append(entry)

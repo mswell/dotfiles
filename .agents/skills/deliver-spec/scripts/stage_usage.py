@@ -6,6 +6,7 @@ import re
 
 FIELDS = ("ticket", "attempt", "revision", "model", "source", "input_tokens", "cached_input_tokens",
           "output_tokens", "duration_ms", "total_tokens")
+NON_EXECUTION_STAGES = ("pause", "merge_intent", "correction_reservation", "correction_outcome")
 
 
 def label(value):
@@ -110,7 +111,10 @@ def stage_usage(entries, samples, ticket=None, codex_status=None):
     samples = samples if isinstance(samples, dict) else {}
     entries = list(entries)
     ids, invalid = execution_ids(entries)
-    parents = {key: index for key, index in ids.items() if index not in invalid}
+    # Stage rows do not select which correction record represents the execution.
+    parents = {key: index for key, index in ids.items()
+               if index not in invalid and entries[index].get("stage") not in NON_EXECUTION_STAGES
+               and entries[index].get("executed") is not False and not entries[index].get("ambiguous_binding")}
     rows = []
     for entry in entries:
         revision = entry.get("revision") or entry.get("head")
@@ -183,12 +187,23 @@ def execution_usage(entries, samples, corrections):
     samples = samples if isinstance(samples, dict) else {}
     reservations = sum(entry.get("stage") == "correction_reservation" for entry in entries)
     runs = [entry for entry in entries
-            if entry.get("stage") not in ("correction_reservation", "correction_outcome", "pause", "merge_intent")
+            if entry.get("stage") not in NON_EXECUTION_STAGES
             and entry.get("executed") is not False]
     runs.extend(corrections)
     ids, invalid = execution_ids(runs)
-    measurements = [measurement(entry, samples, ids)[0] for entry in runs]
+    observations = [measurement(entry, samples, ids) for entry in runs]
+    measurements = [sample for sample, _ in observations]
     scopes = [sample.get("scope", "exclusive") for sample in measurements]
+
+    def token_counts(sample):
+        if sample.get("counter", "incremental") != "incremental":
+            return None, None
+        incoming, outgoing = sample.get("input_tokens"), sample.get("output_tokens")
+        return (incoming if type(incoming) is int and incoming >= 0 else None,
+                outgoing if type(outgoing) is int and outgoing >= 0 else None)
+
+    components = [token_counts(sample) for sample in measurements]
+    counts = [sum(pair) if None not in pair else None for pair in components]
 
     def lineage(index):
         """Return the chain from an execution to its root, or why the chain cannot be trusted."""
@@ -201,8 +216,8 @@ def execution_usage(entries, samples, corrections):
             if current in chain:
                 return chain, "cycle"
             chain.append(current)
-            node = measurements[current]
-            if current != index and not node:
+            node, measurement_reason = observations[current]
+            if current != index and not node and measurement_reason != "missing":
                 return chain, "missing_parent_measurement"
             if scopes[current] not in ("inclusive", "exclusive"):
                 return chain, "unknown_scope"
@@ -214,15 +229,6 @@ def execution_usage(entries, samples, corrections):
             if current is None:
                 return chain, "orphan"
 
-    def token_counts(sample):
-        if sample.get("counter", "incremental") != "incremental":
-            return None, None
-        incoming, outgoing = sample.get("input_tokens"), sample.get("output_tokens")
-        return (incoming if type(incoming) is int and incoming >= 0 else None,
-                outgoing if type(outgoing) is int and outgoing >= 0 else None)
-
-    components = [token_counts(sample) for sample in measurements]
-    counts = [sum(pair) if None not in pair else None for pair in components]
     # The outermost inclusive counter covers its whole subtree.
     reasons, holders, chains = {}, {}, {}
     for index in range(len(runs)):
@@ -262,6 +268,16 @@ def execution_usage(entries, samples, corrections):
         # An incomplete inclusive counter can still disprove its subtree's known usage.
         if reasons.get(index) in (None, "incomplete_counts") and inconsistent_subtrees.intersection(chain):
             reasons[index] = "exceeds_parent"
+
+    inclusive_paths = [set(chain) for index, chain in chains.items()
+                       if scopes[index] == "inclusive" and counts[index] is not None and index not in reasons]
+    for index, chain in chains.items():
+        # With no parent sample, the last known link may continue upward. A
+        # separate usable inclusive counter could already include this branch.
+        if index not in reasons and not measurements[chain[-1]] and any(
+            path.isdisjoint(chain) for path in inclusive_paths
+        ):
+            reasons[index] = "missing_parent_measurement"
     counted = len(runs) - len(reasons)
     tokens = sum(counts[index] for index, holder in holders.items() if index not in reasons and holder == index)
     stage_tokens = {}

@@ -1240,6 +1240,78 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(manual[0], ("delivery_review", "b1", 0, "manual_conflict", None))
         self.assertEqual(totals[("delivery_review", "b1", 0)], 220)
 
+    def test_execution_tree_keeps_child_of_unmeasured_execution(self):
+        parent = dict(id="p", spec="#88", ticket="#201", stage="delivery_review", revision="b1")
+        child = dict(parent, id="c", stage="verification")
+        sample = dict(revision="b1", source="fixture", input_tokens=13, cached_input_tokens=0,
+                      output_tokens=3, parent_id="p")
+
+        for parent_sample, expected in (
+            ({}, (16, None, "1/2", {"incomplete_counts": 1})),
+            ({"p": dict(revision="b1", input_tokens=0, output_tokens=0)}, (16, 16, "2/2", {})),
+            ({"p": dict(revision="other", input_tokens=0, output_tokens=0)},
+             (None, None, "0/2", {"incomplete_counts": 1, "missing_parent_measurement": 1})),
+        ):
+            with self.subTest(parent_sample=parent_sample):
+                path = self.write_json("unmeasured-parent.json", dict(
+                    spec="#88", entries=[parent, child], local_usage=dict(parent_sample, c=sample)))
+                result = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(path), "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                tree = json.loads(result.stdout)["execution_usage"]
+                self.assertEqual(tuple(tree[key] for key in (
+                    "counted_tokens", "total_tokens", "token_coverage", "excluded")), expected)
+                self.assertEqual(tree["stage_tokens"].get("verification"), expected[0])
+
+    def test_stage_usage_does_not_merge_replay_parents_excluded_from_tree(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review, child = case["comments"]
+        child_alias = dict(child, id="verification-replay")
+        sample = dict(revision="b1", source="fixture", input_tokens=13, cached_input_tokens=0,
+                      output_tokens=3, parent_id="parent-a")
+        usage = {child["id"]: sample, child_alias["id"]: dict(sample, parent_id="parent-b")}
+
+        flags = tuple(itertools.product((None, True, False), repeat=2))
+        stages = ("pause", "merge_intent", "correction_reservation", "correction_outcome", "delivery_review")
+        for stage, (first, second) in itertools.product(stages, flags):
+            with self.subTest(stage=stage, first=first, second=second):
+                parent = dict(review, id="parent-a", stage=stage)
+                if stage != "delivery_review":
+                    parent["disposition"] = "blocked"
+                parent_alias = dict(parent, id="parent-b")
+                for comment, flag in ((parent, first), (parent_alias, second)):
+                    if flag is not None:
+                        comment["executed"] = flag
+                case["comments"] = [parent, parent_alias, child, child_alias]
+                path = self.write_json("parent-replay.json", dict(case, local_usage=usage))
+                result = self.run_installed("deliver-spec", "scripts/check_dossier.py", str(path), "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                dossier = json.loads(result.stdout)
+                path = self.write_json("parent-metrics.json", dict(dossier, local_usage=usage))
+                result = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(path), "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                metrics = json.loads(result.stdout)
+
+                self.assertEqual(metrics["stage_usage"], dossier["stage_usage"])
+                verification, = [row for row in dossier["stage_usage"]["rows"] if row["stage"] == "verification"]
+                path = self.write_json("parent-metrics-raw.json", dict(
+                    case, entries=case["comments"], local_usage=usage))
+                result = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(path), "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                raw_metrics = json.loads(result.stdout)
+                raw_verification, = [row for row in raw_metrics["stage_usage"]["rows"]
+                                     if row["stage"] == "verification"]
+                self.assertEqual(raw_verification["total_tokens"], verification["total_tokens"])
+                self.assertEqual(raw_metrics["execution_usage"], metrics["execution_usage"])
+                if stage == "delivery_review" and first is second and first is not False:
+                    self.assertEqual(metrics["execution_usage"]["token_coverage"], "1/2")
+                    self.assertEqual(verification["total_tokens"], 16)
+                else:
+                    ordinary_parent = stage == "delivery_review" and (first is not False or second is not False)
+                    self.assertEqual(metrics["execution_usage"]["token_coverage"], "0/2" if ordinary_parent else "0/1")
+                    self.assertIsNone(verification["total_tokens"])
+                    self.assertEqual(verification["unknown"]["input_tokens"], "conflicting_samples")
+
     def test_execution_tree_separates_attributed_and_unattributed_usage(self):
         def entry(key, stage, ticket="#201", **extra):
             return dict(id=key, spec="#88", ticket=ticket, stage=stage, revision="b1", attempt=0, **extra)
@@ -1290,6 +1362,13 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         incomplete = dict(exclusive, p=sample(None, 20, scope="inclusive"))
         self.assertEqual(tree([parent, child], incomplete),
                          expect(None, 30, 30, {"verification": 30}, {"incomplete_counts": 1}, "1/2"))
+        inclusive_branch = entry("i-branch", "verification", "#202")
+        self.assertEqual(tree([parent, child, inclusive_branch], {
+            "c": sample(13, 3, "p"), "i-branch": sample(20, 10, "c", scope="inclusive"),
+        }), expect(None, 46, 16, {"verification": 16}, {"incomplete_counts": 1}, "2/3"))
+        self.assertEqual(tree([parent, child, inclusive_branch], {
+            "c": sample(13, 3, "p"), "i-branch": sample(20, 10, "missing", scope="inclusive"),
+        }), expect(None, 16, 16, {"verification": 16}, {"incomplete_counts": 1, "orphan": 1}, "1/3"))
         outer = entry("outer", "delivery_review", "#202")
         independent = entry("i", "verification", "#203")
         for incoming, outgoing in ((24, None), (None, 4), (24, 20), (80, 4)):
