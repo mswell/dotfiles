@@ -165,7 +165,7 @@ def bind_bounds(window, data, entries, originals, samples):
         # An open copy left after closures is an unresolved competing claim for the same stage.
         closed = [item for item, _ in copies if item["end"] is not None]
         # The same stage claimed by two streams is a conflict, even with identical counters.
-        distinct = {json.dumps([item["stream"], item["start"], item["end"],
+        distinct = {json.dumps([item["stream"], item.get("pr"), item["start"], item["end"],
                                 item["records"][item["start"]:item["end"] + 1]
                                 if type(item["start"]) is int and type(item["end"]) is int else None],
                                sort_keys=True) for item in closed}
@@ -175,7 +175,10 @@ def bind_bounds(window, data, entries, originals, samples):
                     and item.get("ticket", data.get("ticket")) == window["ticket"]
                     and item.get("stage") == window["stage"]
                     and (item.get("revision") or item.get("head")) == window["revision"]
-                    and type(item.get("attempt", 0)) is int and item.get("attempt", 0) == window["attempt"])
+                    and type(item.get("attempt", 0)) is int and item.get("attempt", 0) == window["attempt"]
+                    # PR scope holds with or without the optional author filter.
+                    and (data.get("pr") is None or item.get("pr") is None or item["pr"] == data["pr"])
+                    and (window.get("pr") is None or (item.get("pr") or data.get("pr")) == window["pr"]))
 
         # An event counts only if every original record behind it belongs to this round.
         candidates = [entry for entry in entries if claims(entry) and all(

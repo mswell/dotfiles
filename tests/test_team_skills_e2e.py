@@ -1155,6 +1155,15 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             raw = run("summarize_metrics", dict(case, entries=comments), [ours])
             self.assertEqual([item["status"] for item in raw["stage_usage"]["codex_import"]["bounds"]],
                              ["imported"] * 2)
+        # A foreign PR never matches, and a bound that names its PR binds only to that PR.
+        anonymous_round = {key: value for key, value in case.items() if key != "orchestration_identities"}
+        raw = run("summarize_metrics", dict(anonymous_round, entries=[elsewhere]), [ours])
+        self.assertEqual(raw["stage_usage"]["codex_import"]["bounds"][0]["status"], "pending")
+        for pr, status in [("#104", "imported"), ("#999", "pending")]:
+            named = dict(ours, bounds=[dict(ours["bounds"][0], pr=pr)])
+            self.assertEqual(replay([named])[0][0][3], status)
+        disputed = [dict(ours, bounds=[ours["bounds"][0]]), dict(ours, bounds=[dict(ours["bounds"][0], pr="#104")])]
+        self.assertEqual(replay(disputed)[0][0][3], "conflicting_bounds")
         implicit = [collision[0], {key: value for key, value in collision[1].items() if key != "attempt"}, collision[2]]
         for items in (collision, [collision[1], collision[0], collision[2]], implicit, implicit[1::-1] + implicit[2:]):
             for script, field in [("summarize_metrics", "entries"), ("check_dossier", "comments")]:
