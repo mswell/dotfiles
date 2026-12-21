@@ -163,7 +163,7 @@ def make_ratio_metric(numerator, denominator, window, coverage, zero_reason, ext
 def is_attributable(entry, spec, identities_set):
     if identities_set is not None:
         author = entry.get("author")
-        if author not in identities_set:
+        if not isinstance(author, str) or author not in identities_set:
             return False
     entry_spec = entry.get("spec")
     if entry_spec is not None and entry_spec != spec:

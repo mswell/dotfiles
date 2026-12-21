@@ -8,7 +8,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from codex_usage import import_window
-from stage_usage import event_ids, stage_usage, usage_lines
+from stage_usage import event_ids, is_dossier_comment, stage_usage, usage_lines
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -138,20 +138,6 @@ def validate_handoffs(case, scope, errors):
             )
 
     return len(handoffs)
-
-
-def is_attributable(comment, case, identities):
-    if comment.get("author") not in identities:
-        return False
-    if comment.get("spec") != case.get("spec"):
-        return False
-    if comment.get("ticket") != case.get("ticket"):
-        return False
-    case_pr = case.get("pr")
-    comment_pr = comment.get("pr")
-    if case_pr is not None and comment_pr is not None and comment_pr != case_pr:
-        return False
-    return True
 
 
 def normalize_delivery_review(comment, loc, current_head, errors):
@@ -415,7 +401,7 @@ def check_dossier(case, codex_window=None):
         if not isinstance(comment, dict):
             errors.append(f"{loc}: expected object")
             continue
-        if not is_attributable(comment, case, identities_set):
+        if not is_dossier_comment(comment, case, identities_set):
             ignored_unattributed += 1
             ambiguous_ids.update(event_ids(comment))
             continue

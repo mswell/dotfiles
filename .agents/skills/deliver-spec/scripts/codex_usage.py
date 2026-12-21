@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from stage_usage import event_ids, label
+from stage_usage import event_ids, is_dossier_comment, label
 
 
 def counts(record):
@@ -19,11 +19,19 @@ def counts(record):
 
 
 def matches_binding(item, entry, data, window):
+    identities = data.get("orchestration_identities")
+    if identities is not None:
+        # Single-ticket inputs must satisfy dossier scope even before deduplication.
+        if data.get("ticket") is not None:
+            if not is_dossier_comment(item, data, identities):
+                return False
+        elif item.get("author") not in identities:
+            return False
     attempt = item.get("attempt", 0)
     return (not item.get("ambiguous_binding")
             and item.get("spec", data["spec"]) == window["spec"]
             and item.get("ticket", data.get("ticket")) == window["ticket"]
-            and (item.get("revision") or item.get("head")) == window["revision"]
+            and item.get("revision", item.get("head")) == window["revision"]
             and item.get("head", window["revision"]) == window["revision"]
             and (item.get("pr") or data.get("pr")) == (entry.get("pr") or data.get("pr"))
             and item.get("stage") == entry.get("stage")

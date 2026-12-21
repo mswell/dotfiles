@@ -20,6 +20,20 @@ def public_alias(value):
             and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]{0,15}(?:-[a-zA-Z0-9]{1,16}|[.][0-9]{1,4})*", value))
 
 
+def is_dossier_comment(comment, case, identities):
+    if not isinstance(comment.get("author"), str) or comment["author"] not in identities:
+        return False
+    if comment.get("spec") != case.get("spec"):
+        return False
+    if comment.get("ticket") != case.get("ticket"):
+        return False
+    case_pr = case.get("pr")
+    comment_pr = comment.get("pr")
+    if case_pr is not None and comment_pr is not None and comment_pr != case_pr:
+        return False
+    return True
+
+
 def event_ids(entry):
     aliases = entry.get("duplicate_ids")
     events = [entry.get("id")] + (aliases if isinstance(aliases, list) else [])

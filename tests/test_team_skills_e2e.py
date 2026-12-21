@@ -889,6 +889,16 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                     with self.subTest(script=script, first=pair[0] == verification, conflict=conflict):
                         assert_unverified(script, dict(data, **{field: pair}), event="c-verify-b1")
 
+        verification = case["comments"][1]
+        conflicts = [dict(verification, author=author) for author in ("other", None, [])]
+        conflicts.extend({k: v for k, v in verification.items() if k != field} for field in ("spec", "ticket"))
+        conflicts.append(dict(verification, revision=None))
+        for excluded in conflicts:
+            for pair in ([verification, excluded], [excluded, verification]):
+                for script, field in [("summarize_metrics", "entries"), ("check_dossier", "comments")]:
+                    with self.subTest(script=script, first=pair[0] == verification, conflict=excluded):
+                        assert_unverified(script, dict(case, **{field: pair}), event="c-verify-b1")
+
         no_stage = {key: value for key, value in event.items() if key != "stage"}
         assert_unverified("summarize_metrics", dict(baseline[0], entries=[no_stage]))
         contradictory = dict(case["comments"][0], revision="b2")
