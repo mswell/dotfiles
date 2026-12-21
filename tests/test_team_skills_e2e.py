@@ -948,7 +948,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
 
         for change, reason in [
             (None, "unavailable"),
-            (dict(version=2), "unsupported_version"),
+            (dict(version=3), "unsupported_version"),
             (dict(start=None), "invalid_bounds"),
             (dict(records=[None, None, window["records"][2]]), "invalid_counter"),
             (dict(records=[None, token_count(200, 0, 0), window["records"][2]]), "invalid_counter"),
@@ -1007,6 +1007,238 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             _, filtered, _, _ = replay({"local_usage": {"123": dict(sample, model=private)}})
             self.assertNotIn(private, json.dumps(filtered))
             self.assertEqual(filtered["rows"][0]["unknown"]["model"], "invalid")
+
+    def test_codex_bounds_bind_to_events_confirmed_later(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))
+        case["comments"][0]["id"] = 123
+        review, verification = case["comments"]
+
+        def token_count(incoming, cached, outgoing):
+            if incoming is None:
+                return None
+            counts = dict(input_tokens=incoming, cached_input_tokens=cached, output_tokens=outgoing)
+            return dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=counts)))
+
+        def bound(stage, start, end, spec="#88", revision="b1", attempt=0):
+            return dict(spec=spec, ticket="#201", stage=stage, revision=revision, attempt=attempt,
+                        start=start, end=end, session_id="private-id")
+
+        records = [token_count(*counts) for counts in
+                   [(1, 0, 0), (20, 5, 4), (120, 65, 24), (500, 65, 30), (530, 70, 40)]]
+        ours = dict(id="private-id-88", records=records,
+                    bounds=[bound("delivery_review", 1, 2), bound("verification", 2, 3)])
+        # The concurrent spec uses the same directory, ticket number, stage and revision.
+        theirs = dict(id="private-id-89", records=[token_count(0, 0, 0), token_count(9000, 0, 900)],
+                      bounds=[bound("delivery_review", 0, 1, spec="#89")])
+        path = self.consumer / "private-id.json"
+
+        def run(script, data, streams):
+            options = ()
+            if streams is not None:
+                path.write_text(json.dumps(dict(version=2, streams=streams)), encoding="utf-8")
+                options = ("--codex-window", str(path))
+            report_path = self.write_json("round.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(report_path), "--json", *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("private-id", result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        def without_usage(report):
+            return {key: value for key, value in report.items() if key not in ("stage_usage", "execution_usage")}
+
+        def replay(streams, comments=None, **extra):
+            data = dict(case, comments=comments or case["comments"], **extra)
+            dossier = run("check_dossier", data, streams)
+            metrics = run("summarize_metrics", dict(dossier, **extra), streams)
+            # Import never changes decisions or public content.
+            baseline = run("check_dossier", data, None)
+            self.assertEqual(without_usage(dossier), without_usage(baseline))
+            self.assertEqual(without_usage(metrics),
+                             without_usage(run("summarize_metrics", dict(baseline, **extra), None)))
+            self.assertEqual(metrics["stage_usage"], dossier["stage_usage"])
+            usage = dossier["stage_usage"]
+            bounds = [(item["stage"], item["revision"], item["attempt"], item["status"], item.get("event"))
+                      for item in usage["codex_import"]["bounds"]]
+            totals = {(row["stage"], row["revision"], row["attempt"]): row["total_tokens"] for row in usage["rows"]}
+            return bounds, totals, usage, metrics["execution_usage"]
+
+        # Bounds recorded before the verification comment wait, then bind once it is confirmed.
+        early, totals, _, _ = replay([ours, theirs], comments=[review])
+        self.assertEqual(early, [("delivery_review", "b1", 0, "imported", "123"),
+                                 ("verification", "b1", 0, "pending", None)])
+        self.assertEqual(totals, {("delivery_review", "b1", 0): 120})
+        bound_both = [("delivery_review", "b1", 0, "imported", "123"),
+                      ("verification", "b1", 0, "imported", "c-verify-b1")]
+        expected = {("delivery_review", "b1", 0): 120, ("verification", "b1", 0): 386}
+        later, totals, usage, executions = replay([ours, theirs])
+        self.assertEqual((later, totals), (bound_both, expected))
+        review_row = usage["rows"][0]
+        self.assertEqual([review_row[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens")],
+                         [100, 60, 20])
+        self.assertEqual(executions["total_tokens"], 506)
+
+        # The concurrent spec sees only its own stage.
+        other = dict(case, spec="#89", comments=[dict(comment, spec="#89") for comment in case["comments"]],
+                     authorized_scope=dict(case["authorized_scope"], spec="#89"),
+                     handoffs=[dict(item, spec="#89") for item in case["handoffs"]])
+        other_dossier = run("check_dossier", other, [ours, theirs])
+        self.assertEqual([item["status"] for item in other_dossier["stage_usage"]["codex_import"]["bounds"]],
+                         ["imported"])
+        self.assertEqual([row["total_tokens"] for row in other_dossier["stage_usage"]["rows"]], [9900, None])
+
+        # Concurrent stages in one stream, or several matching events, stay unattributed.
+        shared = dict(ours, bounds=ours["bounds"] + [bound("delivery_review", 1, 3, spec="#89")])
+        overlap, totals, _, _ = replay([shared])
+        self.assertEqual([item[3] for item in overlap], ["overlapping_bounds", "overlapping_bounds"])
+        self.assertEqual(set(totals.values()), {None})
+        # An unresolved open stage of another spec, or a separate export of the same stream, also overlaps.
+        running = dict(ours, bounds=ours["bounds"] + [bound("delivery_review", 1, None, spec="#89")])
+        self.assertEqual([item[3] for item in replay([running])[0]], ["overlapping_bounds"] * 2)
+        for start, end, status in [(3, 4, "overlapping_bounds"), (1, 0, "invalid_bounds")]:
+            rerun = dict(ours, bounds=[ours["bounds"][0], bound("delivery_review", 1, None, spec="#89"),
+                                       bound("delivery_review", start, end, spec="#89")])
+            self.assertEqual([item[3] for item in replay([rerun])[0]], [status])
+        # A competing closed claim outside its export taints the shared stream, not independent ones.
+        negative = dict(ours, bounds=[bound("delivery_review", 1, 3), bound("delivery_review", 1, -1, spec="#89")])
+        self.assertEqual([item[3] for item in replay([negative, theirs])[0]], ["invalid_bounds"])
+        self.assertEqual([item[3] for item in replay([dict(ours, id="other", bounds=[negative["bounds"][1]]),
+                                                      ours])[0]], ["imported"] * 2)
+        # Another unresolved claim for the same stage, in this stream or another, is a conflict.
+        claim = bound("delivery_review", 0, None)
+        for streams in ([dict(ours, bounds=[ours["bounds"][0], claim])],
+                        [dict(ours, bounds=[ours["bounds"][0]]), dict(theirs, bounds=[claim])]):
+            self.assertEqual(replay(streams)[0], [("delivery_review", "b1", 0, "conflicting_bounds", None)])
+        split = [dict(ours, bounds=[bound("delivery_review", 1, 3)]), dict(ours, bounds=[ours["bounds"][1]])]
+        self.assertEqual([item[3] for item in replay(split)[0]], ["overlapping_bounds"] * 2)
+        # A malformed export of another stream leaves this stream intact, but taints its own bounds.
+        endless = {key: value for key, value in theirs["bounds"][0].items() if key != "end"}
+        for malformed in ({"spec": "#89"}, endless, dict(theirs["bounds"][0], pr=[])):
+            broken = dict(theirs, bounds=theirs["bounds"] + [malformed])
+            for streams in ([ours, broken], [broken, ours]):
+                self.assertEqual(replay(streams)[:2], (bound_both, expected))
+        # A claim for the same stage stays unattributed when malformed or beyond its own export.
+        hidden = {key: value for key, value in ours["bounds"][0].items() if key != "end"}
+        premature = dict(theirs, id=ours["id"], records=records[:1], bounds=[bound("delivery_review", 0, 2)])
+        rival, beyond = bound("delivery_review", 0, 1), bound("delivery_review", 10, None)
+        for extra in (dict(theirs, bounds=[hidden]), premature, dict(ours, records=records[:1], bounds=[hidden]),
+                      dict(theirs, id=None, bounds=[rival]), dict(theirs, bounds=rival),
+                      dict(theirs, records=[], bounds=[beyond]), dict(ours, records=[], bounds=[beyond])):
+            for streams in ([dict(ours, bounds=[ours["bounds"][0]]), extra],
+                            [extra, dict(ours, bounds=[ours["bounds"][0]])]):
+                self.assertEqual(replay(streams)[0][0][3], "invalid_bounds")
+        self.assertEqual(replay([premature, dict(ours, bounds=[])])[0][0][3], "invalid_bounds")
+        anonymous = dict(ours, id=None, bounds=[bound("delivery_review", 0, None, spec="#89")])
+        for streams in ([ours, anonymous], [anonymous, ours]):
+            self.assertEqual([item[3] for item in replay(streams)[0]], ["invalid_bounds"] * 2)
+        path.write_text(json.dumps(dict(version=2, streams=ours)), encoding="utf-8")
+        report = self.run_installed("deliver-spec", "scripts/check_dossier.py", str(self.write_json("round.json", case)),
+                                    "--json", "--codex-window", str(path))
+        self.assertEqual(json.loads(report.stdout)["stage_usage"]["codex_import"], "invalid_bounds")
+        tainted, totals, _, _ = replay([dict(ours, bounds=ours["bounds"] + [None])])
+        self.assertEqual([item[3] for item in tainted], ["invalid_bounds"] * 2)
+        self.assertEqual(set(totals.values()), {None})
+        competing = dict(verification, id="another", evidence="new evidence")
+        ambiguous, _, usage, _ = replay([ours], comments=[review, verification, competing])
+        self.assertEqual(ambiguous[1], ("verification", "b1", 0, "ambiguous_binding", None))
+        self.assertEqual([row["total_tokens"] for row in usage["rows"]], [120, None, None])
+        # A claim hidden by ID deduplication still makes the stage ambiguous, in any order.
+        collision = [dict(verification, id="collision"), dict(review, id="collision"),
+                     dict(review, id="kept", findings=["other"])]
+        # A record from outside the round does not compete, and an omitted attempt means attempt 0.
+        foreign = dict(review, id="foreign", author="someone-else", findings=["other"])
+        elsewhere = dict(review, id="elsewhere", pr="#999", findings=["other"])
+        unstated = {key: value for key, value in review.items() if key != "attempt"}
+        for comments in ([review, verification, foreign], [review, verification, elsewhere],
+                         [unstated, verification]):
+            self.assertEqual(replay([ours], comments=comments)[0], bound_both)
+            raw = run("summarize_metrics", dict(case, entries=comments), [ours])
+            self.assertEqual([item["status"] for item in raw["stage_usage"]["codex_import"]["bounds"]],
+                             ["imported"] * 2)
+        # A foreign PR never matches, and a bound that names its PR binds only to that PR.
+        anonymous_round = {key: value for key, value in case.items() if key != "orchestration_identities"}
+        raw = run("summarize_metrics", dict(anonymous_round, entries=[elsewhere]), [ours])
+        self.assertEqual(raw["stage_usage"]["codex_import"]["bounds"][0]["status"], "pending")
+        other_ticket = dict(verification, id="e", ticket="#202")
+        scoped = dict(ours, bounds=[dict(ours["bounds"][1], ticket="#202")])
+        for data, status in [(anonymous_round, None), ({k: v for k, v in anonymous_round.items() if k != "ticket"},
+                                                       "imported")]:
+            raw = run("summarize_metrics", dict(data, entries=[other_ticket]), [scoped])
+            self.assertEqual([item["status"] for item in raw["stage_usage"]["codex_import"]["bounds"]],
+                             [status] if status else [])
+            self.assertEqual(raw["execution_usage"]["total_tokens"], 386 if status else None)
+        # An explicit version 1 window is held to the same ticket scope.
+        unstated_other = {key: value for key, value in other_ticket.items() if key != "attempt"}
+        for ticket, pr, status in [("#202", "#104", "unverified_binding"), ("#201", "#999", "unverified_binding"),
+                                   ("#201", "#104", "imported")]:
+            path.write_text(json.dumps(dict(version=1, spec="#88", ticket=ticket, event="e", revision="b1", attempt=0,
+                                            start=2, end=3, records=records)), encoding="utf-8")
+            data = dict(anonymous_round, entries=[dict(unstated_other, ticket=ticket, pr=pr)])
+            result = self.run_installed("deliver-spec", "scripts/summarize_metrics.py",
+                                        str(self.write_json("round.json", data)), "--json", "--codex-window", str(path))
+            self.assertEqual(json.loads(result.stdout)["stage_usage"]["codex_import"], status, result.stderr)
+        for pr, status in [("#104", "imported"), ("#999", "pending")]:
+            named = dict(ours, bounds=[dict(ours["bounds"][0], pr=pr)])
+            self.assertEqual(replay([named])[0][0][3], status)
+        opened, closed = dict(bound("delivery_review", 1, None), pr="#999"), dict(ours["bounds"][0], pr="#104")
+        for bounds in ([opened, closed, ours["bounds"][1]], [ours["bounds"][1], closed, opened]):
+            _, totals, _, _ = replay([dict(ours, bounds=bounds)])
+            self.assertEqual(set(totals.values()), {None})
+        disputed = [dict(ours, bounds=[ours["bounds"][0]]), dict(ours, bounds=[dict(ours["bounds"][0], pr="#104")])]
+        self.assertEqual(replay(disputed)[0][0][3], "conflicting_bounds")
+        implicit = [collision[0], {key: value for key, value in collision[1].items() if key != "attempt"}, collision[2]]
+        for items in (collision, [collision[1], collision[0], collision[2]], implicit, implicit[1::-1] + implicit[2:]):
+            for script, field in [("summarize_metrics", "entries"), ("check_dossier", "comments")]:
+                report = run(script, dict(case, **{field: items}), [dict(ours, bounds=[ours["bounds"][0]])])
+                self.assertEqual([item["status"] for item in report["stage_usage"]["codex_import"]["bounds"]],
+                                 ["ambiguous_binding"])
+
+        # Repeated registration, re-exported streams and an interrupted open bound count once.
+        repeated = dict(ours, bounds=[bound("delivery_review", 1, None)] + ours["bounds"] * 2)
+        interrupted = dict(ours, records=records[:3], bounds=[ours["bounds"][0], bound("verification", 2, None)])
+        for streams in ([repeated], [ours, ours], [ours, theirs, ours], [interrupted, ours]):
+            with self.subTest(streams=len(streams)):
+                self.assertEqual(replay(streams)[:2], (bound_both, expected))
+        open_only = dict(ours, bounds=[bound("delivery_review", 1, None), ours["bounds"][1]])
+        self.assertEqual([item[3] for item in replay([open_only])[0]], ["open", "overlapping_bounds"])
+        for index, record in [(2, token_count(110, 65, 24)), (2, token_count(120.0, 65, 24)),
+                              (0, token_count(True, 0, 0))]:
+            rewritten = dict(ours, records=records[:index] + [record] + records[index + 1:])
+            for streams in ([ours, rewritten], [rewritten, ours]):
+                self.assertEqual([item[3] for item in replay(streams)[0]], ["conflicting_streams"] * 2)
+        claimed = [ours, dict(ours, id="private-id-copy")]
+        self.assertEqual([item[3] for item in replay(claimed)[0]], ["conflicting_bounds"] * 2)
+
+        # A new attempt or a new revision keeps its own history.
+        retries = [dict(review, id="retry-1", attempt=1), dict(review, id="retry-b2", head="b2")]
+        retried = dict(ours, records=records + [token_count(600, 80, 50)],
+                       bounds=ours["bounds"] + [bound("delivery_review", 3, 4, attempt=1),
+                                                bound("delivery_review", 4, 5, revision="b2")])
+        history, totals, _, _ = replay([retried], comments=[review, verification] + retries)
+        self.assertEqual(history[2:], [("delivery_review", "b1", 1, "imported", "retry-1"),
+                                       ("delivery_review", "b2", 0, "imported", "retry-b2")])
+        self.assertEqual(totals, expected | {("delivery_review", "b1", 1): 40, ("delivery_review", "b2", 0): 80})
+
+        # Conflicting duplicates, counter resets and gaps never yield deltas, negative or otherwise.
+        reset = records[:3] + [token_count(60, 0, 1), token_count(90, 5, 11)]
+        gap = records[:2] + [None] + records[3:]
+        for streams, status in [
+            ([ours, dict(ours, bounds=[bound("delivery_review", 0, 2)])], "conflicting_bounds"),
+            ([dict(ours, records=reset, bounds=[bound("delivery_review", 2, 3)])], "invalid_counter"),
+            ([dict(ours, records=gap, bounds=[bound("delivery_review", 1, 3)])], "invalid_counter"),
+        ]:
+            with self.subTest(status=status):
+                failed, totals, usage, _ = replay(streams)
+                self.assertEqual(failed[0], ("delivery_review", "b1", 0, status, None))
+                self.assertIsNone(totals[("delivery_review", "b1", 0)])
+        after_reset = dict(ours, records=reset, bounds=[bound("delivery_review", 1, 2),
+                                                        bound("verification", 3, 4)])
+        self.assertEqual(replay([after_reset])[1], expected | {("verification", "b1", 0): 40})
+
+        sample = dict(revision="b1", source="manual", input_tokens=200, cached_input_tokens=0, output_tokens=20)
+        manual, totals, _, _ = replay([ours], local_usage={"123": sample})
+        self.assertEqual(manual[0], ("delivery_review", "b1", 0, "manual_conflict", None))
+        self.assertEqual(totals[("delivery_review", "b1", 0)], 220)
 
     def test_external_candidate_failure_pauses_without_reserving_a_correction(self):
         gh = SimulatedGitHub()

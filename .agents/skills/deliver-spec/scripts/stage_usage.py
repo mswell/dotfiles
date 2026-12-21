@@ -135,8 +135,12 @@ def stage_usage(entries, samples, ticket=None, codex_status=None):
 
 def usage_lines(report):
     yield "Local stage usage (cache included in input)"
-    if "codex_import" in report:
-        yield f"  Codex import: {report['codex_import']}"
+    status = report.get("codex_import")
+    if isinstance(status, dict):
+        for item in status["bounds"]:
+            yield "  Codex bound: " + " ".join(f"{key}={value}" for key, value in item.items())
+    elif status:
+        yield f"  Codex import: {status}"
     for row in report["rows"]:
         values = []
         for field in FIELDS:

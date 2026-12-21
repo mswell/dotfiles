@@ -431,6 +431,27 @@ Existing manual samples take precedence on conflict.
 The reader scans no sessions and writes no state.
 Delete the private export when finished replaying it.
 
+To bind stages automatically, including when the comment appears after the stage ran, use a version 2 window instead.
+List each exported stream with a private `id`, its `records` from the first record on, and the `bounds` recorded for it.
+Give every export of the same stream the same `id`; a re-export must extend the earlier one, and each bound, open or closed, must fit the records of its own export.
+At each stage start, add a bound with the spec, ticket, stage, revision, attempt, baseline index and `"end":null`, plus `pr` when known, then set `end` when the stage finishes.
+On resume, keep the interrupted open bound; a new attempt or revision always gets its own bound.
+An open bound is resolved only by a valid closed copy in the same stream with the same baseline.
+Until then it overlaps everything after it in its stream and makes any other claim for the same stage conflict, so close an interrupted stage at the last record it may have used.
+A closing index marks when the stage stopped even if a gap or reset inside it leaves its counters unusable.
+
+```json
+{"version":2,"streams":[{"id":"s1","records":[
+   {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"cached_input_tokens":5,"output_tokens":4}}}},
+   {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":120,"cached_input_tokens":65,"output_tokens":24}}}}
+ ],"bounds":[{"spec":"#88","ticket":"#93","stage":"delivery_review","revision":"b1","attempt":0,"start":0,"end":1}]}]}
+```
+
+Each report binds a bound of its own spec (and ticket, for a single-ticket report) only when exactly one attributable event in the report's PR scope has the same ticket, stage, revision, attempt and, when given, PR, then applies the version 1 checks.
+`stage_usage.codex_import.bounds` lists each bound's status: `imported` with its event, `pending` until the comment exists, `open`, `overlapping_bounds` for concurrent stages in one stream (any spec), `conflicting_streams` for re-exports that disagree, `ambiguous_binding` for several matching events, `conflicting_bounds` for different closed copies, an unresolved open copy beside them, or one stage claimed by two streams, `invalid_bounds` (also for every bound of a stream with a malformed export, for every bound when any export lacks an `id`, and for a stage with a malformed claim in any export), `invalid_counter` for resets or gaps, `manual_conflict` or `unverified_binding`.
+Identical copies of a bound or stream count once, so replaying after an interruption never adds usage.
+Only imported bounds contribute tokens.
+
 For the local metrics command, add optional `local_cohort` alongside `window` and `local_usage`.
 Supply the complete list of rounds for that window, including failures, each with a stable unique round ID, canonical spec, explicit final acceptance and measured whole-round cost including descendants.
 
