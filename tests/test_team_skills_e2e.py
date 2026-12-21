@@ -1145,6 +1145,14 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         # A claim hidden by ID deduplication still makes the stage ambiguous, in any order.
         collision = [dict(verification, id="collision"), dict(review, id="collision"),
                      dict(review, id="kept", findings=["other"])]
+        # A record from outside the round does not compete, and an omitted attempt means attempt 0.
+        foreign = dict(review, id="foreign", author="someone-else", findings=["other"])
+        unstated = {key: value for key, value in review.items() if key != "attempt"}
+        for comments in ([review, verification, foreign], [unstated, verification]):
+            self.assertEqual(replay([ours], comments=comments)[0], bound_both)
+            raw = run("summarize_metrics", dict(case, entries=comments), [ours])
+            self.assertEqual([item["status"] for item in raw["stage_usage"]["codex_import"]["bounds"]],
+                             ["imported"] * 2)
         implicit = [collision[0], {key: value for key, value in collision[1].items() if key != "attempt"}, collision[2]]
         for items in (collision, [collision[1], collision[0], collision[2]], implicit, implicit[1::-1] + implicit[2:]):
             for script, field in [("summarize_metrics", "entries"), ("check_dossier", "comments")]:
