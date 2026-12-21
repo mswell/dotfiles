@@ -1162,6 +1162,10 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         for pr, status in [("#104", "imported"), ("#999", "pending")]:
             named = dict(ours, bounds=[dict(ours["bounds"][0], pr=pr)])
             self.assertEqual(replay([named])[0][0][3], status)
+        opened, closed = dict(bound("delivery_review", 1, None), pr="#999"), dict(ours["bounds"][0], pr="#104")
+        for bounds in ([opened, closed, ours["bounds"][1]], [ours["bounds"][1], closed, opened]):
+            _, totals, _, _ = replay([dict(ours, bounds=bounds)])
+            self.assertEqual(set(totals.values()), {None})
         disputed = [dict(ours, bounds=[ours["bounds"][0]]), dict(ours, bounds=[dict(ours["bounds"][0], pr="#104")])]
         self.assertEqual(replay(disputed)[0][0][3], "conflicting_bounds")
         implicit = [collision[0], {key: value for key, value in collision[1].items() if key != "attempt"}, collision[2]]
