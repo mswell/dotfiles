@@ -1290,11 +1290,22 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         incomplete = dict(exclusive, p=sample(None, 20, scope="inclusive"))
         self.assertEqual(tree([parent, child], incomplete),
                          expect(None, 30, 30, {"verification": 30}, {"incomplete_counts": 1}, "1/2"))
-        independent = entry("i", "delivery_review", "#202")
-        for partial_parent in (sample(None, 4, scope="inclusive"), sample(24, None, scope="inclusive")):
-            conflicting_parent = dict(exclusive, p=partial_parent, i=sample(5, 0))
-            self.assertEqual(tree([parent, child, independent], conflicting_parent),
-                             expect(None, 5, 5, {"delivery_review": 5}, {"exceeds_parent": 2}, "1/3"))
+        outer = entry("outer", "delivery_review", "#202")
+        independent = entry("i", "verification", "#203")
+        for incoming, outgoing in ((24, None), (None, 4), (24, 20), (80, 4)):
+            for nested_conflict in (False, True):
+                with self.subTest(input_limit=incoming, output_limit=outgoing, nested=nested_conflict):
+                    container = "outer" if nested_conflict else None
+                    conflicting_parent = dict(
+                        exclusive, p=sample(incoming, outgoing, container, scope="inclusive"),
+                        i=sample(2, 3, container))
+                    entries = [parent, child, independent]
+                    if nested_conflict:
+                        entries.append(outer)
+                        conflicting_parent["outer"] = sample(100, 100, scope="inclusive")
+                    self.assertEqual(tree(entries, conflicting_parent),
+                                     expect(None, 200 if nested_conflict else 5, 5, {"verification": 5},
+                                            {"exceeds_parent": 2}, "2/4" if nested_conflict else "1/3"))
         imbalanced = dict(exclusive, p=sample(20, 80, scope="inclusive"))
         self.assertEqual(tree([parent, child], imbalanced),
                          expect(None, None, None, {}, {"exceeds_parent": 2}, "0/2"))

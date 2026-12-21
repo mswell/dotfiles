@@ -237,7 +237,7 @@ def execution_usage(entries, samples, corrections):
     # Work from leaves to roots so sibling inclusive subtrees contribute their
     # full observed counts to their parent's lower bound, without double counting.
     descendants = [(0, 0)] * len(runs)
-    inconsistent_holders = set()
+    inconsistent_subtrees = set()
     for index in sorted(chains, key=lambda node: len(chains[node]), reverse=True):
         if reasons.get(index) not in (None, "incomplete_counts"):
             continue
@@ -246,7 +246,9 @@ def execution_usage(entries, samples, corrections):
         if scopes[index] == "inclusive":
             if ((own_input is not None and incoming > own_input)
                     or (own_output is not None and outgoing > own_output)):
-                inconsistent_holders.add(holders[index])
+                # Neither side of a local contradiction can bound an ancestor.
+                inconsistent_subtrees.add(index)
+                continue
             incoming, outgoing = max(incoming, own_input or 0), max(outgoing, own_output or 0)
         else:
             incoming, outgoing = incoming + (own_input or 0), outgoing + (own_output or 0)
@@ -258,7 +260,7 @@ def execution_usage(entries, samples, corrections):
 
     for index, chain in chains.items():
         # An incomplete inclusive counter can still disprove its subtree's known usage.
-        if reasons.get(index) in (None, "incomplete_counts") and inconsistent_holders.intersection(chain):
+        if reasons.get(index) in (None, "incomplete_counts") and inconsistent_subtrees.intersection(chain):
             reasons[index] = "exceeds_parent"
     counted = len(runs) - len(reasons)
     tokens = sum(counts[index] for index, holder in holders.items() if index not in reasons and holder == index)
