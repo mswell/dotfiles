@@ -1,10 +1,13 @@
-"""Explicit offline import of one bounded, exclusive Codex token_count stream."""
+"""Explicit offline import of bounded, exclusive Codex token_count streams."""
 
 import json
 import re
 from pathlib import Path
 
 from stage_usage import event_ids, is_dossier_comment, label
+
+
+KEY_FIELDS = ("spec", "ticket", "stage", "revision", "attempt")
 
 
 def counts(record):
@@ -38,20 +41,10 @@ def matches_binding(item, entry, data, window):
             and type(attempt) is int and attempt == window["attempt"])
 
 
-def import_window(path, data, entries, originals):
-    manual = data.get("local_usage")
-    if path is None:
-        return manual, None
-    reason = "unavailable"
+def bind(window, key, data, entries, originals, samples):
+    """Return the sample measured by one window for event key, or the reason it was not counted."""
+    reason = "unverified_binding"
     try:
-        if not Path(path).is_file():
-            return manual, reason
-        window = json.loads(Path(path).read_text(encoding="utf-8"))
-        reason = "unsupported_version"
-        if type(window["version"]) is not int or window["version"] != 1:
-            return manual, reason
-        reason = "unverified_binding"
-        key = window["event"]
         entry, = [item for item in entries if key in event_ids(item)]
         ticket = entry.get("ticket", data.get("ticket"))
         attempt = entry["attempt"]
@@ -62,31 +55,111 @@ def import_window(path, data, entries, originals):
                 or not label(revision) or window["revision"] != revision
                 or type(attempt) is not int or attempt < 0
                 or type(window["attempt"]) is not int or window["attempt"] != attempt):
-            return manual, reason
+            return None, reason
         # Attribution filters and restart deduplication may hide conflicting claims.
         aliases = set(event_ids(entry))
         for item in originals:
             if aliases.intersection(event_ids(item)) and not matches_binding(item, entry, data, window):
-                return manual, reason
-        samples = dict(manual) if isinstance(manual, dict) else {}
+                return None, reason
         if any(alias in samples for alias in event_ids(entry)):
-            return manual, "manual_conflict"
+            return None, "manual_conflict"
         reason = "invalid_bounds"
         start, end, records = window["start"], window["end"], window["records"]
         if (not isinstance(records, list) or type(start) is not int or type(end) is not int
                 or not 0 <= start < end < len(records)):
-            return manual, reason
+            return None, reason
         reason = "invalid_counter"
         first = counts(records[start])
         last = first
         for index in range(start + 1, end + 1):
             current = counts(records[index])
             if any(a < b for a, b in zip(current, last)) or current[1] - last[1] > current[0] - last[0]:
-                return manual, reason
+                return None, reason
             last = current
         incoming, cached, outgoing = (a - b for a, b in zip(last, first))
-        samples[key] = dict(revision=window["revision"], source="harness", input_tokens=incoming,
-                            cached_input_tokens=cached, output_tokens=outgoing)
-        return samples, "imported"
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return dict(revision=window["revision"], source="harness", input_tokens=incoming,
+                    cached_input_tokens=cached, output_tokens=outgoing), "imported"
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None, reason
+
+
+def bind_bounds(window, data, entries, originals, samples):
+    """Bind stage bounds recorded before their comments to the one matching confirmed event."""
+    groups = {}
+    for stream in window["streams"]:
+        records, bounds = stream["records"], stream["bounds"]
+        closed = [item for item in bounds if type(item["start"]) is int and type(item["end"]) is int]
+        for item in bounds:
+            name = json.dumps([item[field] for field in KEY_FIELDS])
+            # Concurrent stages in one stream cannot be separated, whatever their spec.
+            overlap = item in closed and any(
+                json.dumps([other[field] for field in KEY_FIELDS]) != name
+                and other["start"] < item["end"] and item["start"] < other["end"] for other in closed)
+            if item["spec"] == data["spec"]:
+                groups.setdefault(name, []).append((dict(item, records=records), overlap))
+
+    report = []
+    for copies in groups.values():
+        window = copies[0][0]
+        row = {"ticket": window["ticket"] if isinstance(window["ticket"], str)
+               and re.fullmatch(r"#?[0-9]+", window["ticket"]) else None,
+               "stage": window["stage"] if isinstance(window["stage"], str)
+               and re.fullmatch(r"[a-z_]{1,64}", window["stage"]) else None,
+               "revision": window["revision"] if label(window["revision"]) else None,
+               "attempt": window["attempt"] if type(window["attempt"]) is int else None}
+        report.append(row)
+        # An interrupted bound never closed; a resumed copy of the same stage supersedes it.
+        closed = [item for item, _ in copies if item["end"] is not None]
+        distinct = {json.dumps([item["start"], item["end"], item["records"][item["start"]:item["end"] + 1]
+                                if type(item["start"]) is int and type(item["end"]) is int else None],
+                               sort_keys=True) for item in closed}
+        candidates = [entry for entry in entries
+                      if entry.get("spec", data["spec"]) == window["spec"]
+                      and entry.get("ticket", data.get("ticket")) == window["ticket"]
+                      and entry.get("stage") == window["stage"]
+                      and (entry.get("revision") or entry.get("head")) == window["revision"]
+                      and type(entry.get("attempt")) is int and entry["attempt"] == window["attempt"]]
+        if any(overlap for _, overlap in copies):
+            row["status"] = "overlapping_bounds"
+        elif not closed:
+            row["status"] = "open"
+        elif len(distinct) > 1:
+            row["status"] = "conflicting_bounds"
+        elif not candidates:
+            row["status"] = "pending"
+        elif len(candidates) > 1 or candidates[0].get("ambiguous_binding") or not event_ids(candidates[0]):
+            row["status"] = "ambiguous_binding"
+        else:
+            key = event_ids(candidates[0])[0]
+            sample, row["status"] = bind(closed[0], key, data, entries, originals, samples)
+            if sample:
+                samples[key] = sample
+                row["event"] = key
+    return samples, {"version": 2, "bounds": report}
+
+
+def import_window(path, data, entries, originals):
+    manual = data.get("local_usage")
+    if path is None:
+        return manual, None
+    reason = "unavailable"
+    try:
+        if not Path(path).is_file():
+            return manual, reason
+        window = json.loads(Path(path).read_text(encoding="utf-8"))
+        reason = "unsupported_version"
+        samples = dict(manual) if isinstance(manual, dict) else {}
+        entries = list(entries)
+        if type(window["version"]) is int and window["version"] == 2:
+            reason = "invalid_bounds"
+            return bind_bounds(window, data, entries, originals, samples)
+        if type(window["version"]) is not int or window["version"] != 1:
+            return manual, reason
+        reason = "unverified_binding"
+        sample, reason = bind(window, window["event"], data, entries, originals, samples)
+        if not sample:
+            return manual, reason
+        samples[window["event"]] = sample
+        return samples, reason
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return manual, reason

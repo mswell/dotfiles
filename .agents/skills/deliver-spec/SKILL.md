@@ -431,6 +431,23 @@ Existing manual samples take precedence on conflict.
 The reader scans no sessions and writes no state.
 Delete the private export when finished replaying it.
 
+To bind stages automatically, including when the comment appears after the stage ran, use a version 2 window instead.
+List each exported stream with its own `records` and the `bounds` recorded for it.
+At each stage start, add a bound with the spec, ticket, stage, revision, attempt, baseline index and `"end":null`, then set `end` when the stage finishes.
+On resume, keep the interrupted open bound and add a new one; a new attempt or revision always gets its own bound.
+
+```json
+{"version":2,"streams":[{"records":[
+   {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"cached_input_tokens":5,"output_tokens":4}}}},
+   {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":120,"cached_input_tokens":65,"output_tokens":24}}}}
+ ],"bounds":[{"spec":"#88","ticket":"#93","stage":"delivery_review","revision":"b1","attempt":0,"start":0,"end":1}]}]}
+```
+
+Each report binds a bound of its own spec only when exactly one attributable event has the same ticket, stage, revision and attempt, then applies the version 1 checks.
+`stage_usage.codex_import.bounds` lists each bound's status: `imported` with its event, `pending` until the comment exists, `open`, `overlapping_bounds` for concurrent stages in one stream (any spec), `ambiguous_binding` for several matching events, `conflicting_bounds` for different closed copies, `invalid_bounds`, `invalid_counter` for resets or gaps, `manual_conflict` or `unverified_binding`.
+Identical copies of a bound or stream count once, so replaying after an interruption never adds usage, and an open bound yields to a closed copy.
+Only imported bounds contribute tokens.
+
 For the local metrics command, add optional `local_cohort` alongside `window` and `local_usage`.
 Supply the complete list of rounds for that window, including failures, each with a stable unique round ID, canonical spec, explicit final acceptance and measured whole-round cost including descendants.
 

@@ -948,7 +948,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
 
         for change, reason in [
             (None, "unavailable"),
-            (dict(version=2), "unsupported_version"),
+            (dict(version=3), "unsupported_version"),
             (dict(start=None), "invalid_bounds"),
             (dict(records=[None, None, window["records"][2]]), "invalid_counter"),
             (dict(records=[None, token_count(200, 0, 0), window["records"][2]]), "invalid_counter"),
@@ -1007,6 +1007,130 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             _, filtered, _, _ = replay({"local_usage": {"123": dict(sample, model=private)}})
             self.assertNotIn(private, json.dumps(filtered))
             self.assertEqual(filtered["rows"][0]["unknown"]["model"], "invalid")
+
+    def test_codex_bounds_bind_to_events_confirmed_later(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))
+        case["comments"][0]["id"] = 123
+        review, verification = case["comments"]
+
+        def token_count(incoming, cached, outgoing):
+            if incoming is None:
+                return None
+            counts = dict(input_tokens=incoming, cached_input_tokens=cached, output_tokens=outgoing)
+            return dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=counts)))
+
+        def bound(stage, start, end, spec="#88", revision="b1", attempt=0):
+            return dict(spec=spec, ticket="#201", stage=stage, revision=revision, attempt=attempt,
+                        start=start, end=end, session_id="private-id")
+
+        records = [token_count(*counts) for counts in
+                   [(1, 0, 0), (20, 5, 4), (120, 65, 24), (500, 65, 30), (530, 70, 40)]]
+        ours = dict(records=records, bounds=[bound("delivery_review", 1, 2), bound("verification", 2, 3)])
+        # The concurrent spec uses the same directory, ticket number, stage and revision.
+        theirs = dict(records=[token_count(0, 0, 0), token_count(9000, 0, 900)],
+                      bounds=[bound("delivery_review", 0, 1, spec="#89")])
+        path = self.consumer / "private-id.json"
+
+        def run(script, data, streams):
+            options = ()
+            if streams is not None:
+                path.write_text(json.dumps(dict(version=2, streams=streams)), encoding="utf-8")
+                options = ("--codex-window", str(path))
+            report_path = self.write_json("round.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(report_path), "--json", *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("private-id", result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        def without_usage(report):
+            return {key: value for key, value in report.items() if key not in ("stage_usage", "execution_usage")}
+
+        def replay(streams, comments=None, **extra):
+            data = dict(case, comments=comments or case["comments"], **extra)
+            dossier = run("check_dossier", data, streams)
+            metrics = run("summarize_metrics", dict(dossier, **extra), streams)
+            # Import never changes decisions or public content.
+            baseline = run("check_dossier", data, None)
+            self.assertEqual(without_usage(dossier), without_usage(baseline))
+            self.assertEqual(without_usage(metrics),
+                             without_usage(run("summarize_metrics", dict(baseline, **extra), None)))
+            self.assertEqual(metrics["stage_usage"], dossier["stage_usage"])
+            usage = dossier["stage_usage"]
+            bounds = [(item["stage"], item["revision"], item["attempt"], item["status"], item.get("event"))
+                      for item in usage["codex_import"]["bounds"]]
+            totals = {(row["stage"], row["revision"], row["attempt"]): row["total_tokens"] for row in usage["rows"]}
+            return bounds, totals, usage, metrics["execution_usage"]
+
+        # Bounds recorded before the verification comment wait, then bind once it is confirmed.
+        early, totals, _, _ = replay([ours, theirs], comments=[review])
+        self.assertEqual(early, [("delivery_review", "b1", 0, "imported", "123"),
+                                 ("verification", "b1", 0, "pending", None)])
+        self.assertEqual(totals, {("delivery_review", "b1", 0): 120})
+        bound_both = [("delivery_review", "b1", 0, "imported", "123"),
+                      ("verification", "b1", 0, "imported", "c-verify-b1")]
+        expected = {("delivery_review", "b1", 0): 120, ("verification", "b1", 0): 386}
+        later, totals, usage, executions = replay([ours, theirs])
+        self.assertEqual((later, totals), (bound_both, expected))
+        review_row = usage["rows"][0]
+        self.assertEqual([review_row[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens")],
+                         [100, 60, 20])
+        self.assertEqual(executions["total_tokens"], 506)
+
+        # The concurrent spec sees only its own stage.
+        other = dict(case, spec="#89", comments=[dict(comment, spec="#89") for comment in case["comments"]],
+                     authorized_scope=dict(case["authorized_scope"], spec="#89"),
+                     handoffs=[dict(item, spec="#89") for item in case["handoffs"]])
+        other_dossier = run("check_dossier", other, [ours, theirs])
+        self.assertEqual([item["status"] for item in other_dossier["stage_usage"]["codex_import"]["bounds"]],
+                         ["imported"])
+        self.assertEqual([row["total_tokens"] for row in other_dossier["stage_usage"]["rows"]], [9900, None])
+
+        # Concurrent stages in one stream, or several matching events, stay unattributed.
+        shared = dict(ours, bounds=ours["bounds"] + [bound("delivery_review", 1, 3, spec="#89")])
+        overlap, totals, _, _ = replay([shared])
+        self.assertEqual([item[3] for item in overlap], ["overlapping_bounds", "overlapping_bounds"])
+        self.assertEqual(set(totals.values()), {None})
+        competing = dict(verification, id="another", evidence="new evidence")
+        ambiguous, _, usage, _ = replay([ours], comments=[review, verification, competing])
+        self.assertEqual(ambiguous[1], ("verification", "b1", 0, "ambiguous_binding", None))
+        self.assertEqual([row["total_tokens"] for row in usage["rows"]], [120, None, None])
+
+        # Repeated registration, re-exported streams and an interrupted open bound count once.
+        repeated = dict(ours, bounds=[bound("delivery_review", 1, None)] + ours["bounds"] * 2)
+        for streams in ([repeated], [ours, ours], [ours, theirs, ours]):
+            with self.subTest(streams=len(streams)):
+                self.assertEqual(replay(streams)[:2], (bound_both, expected))
+        open_only = dict(ours, bounds=[bound("delivery_review", 1, None), ours["bounds"][1]])
+        self.assertEqual(replay([open_only])[0][0], ("delivery_review", "b1", 0, "open", None))
+
+        # A new attempt on a new revision keeps its own history.
+        retry = dict(review, id="retry-b2", attempt=1, head="b2")
+        retried = dict(ours, bounds=ours["bounds"] + [bound("delivery_review", 3, 4, revision="b2", attempt=1)])
+        history, totals, _, _ = replay([retried], comments=[review, verification, retry])
+        self.assertEqual(history[2], ("delivery_review", "b2", 1, "imported", "retry-b2"))
+        self.assertEqual(totals, expected | {("delivery_review", "b2", 1): 40})
+
+        # Conflicting duplicates, counter resets and gaps never yield deltas, negative or otherwise.
+        reset = records[:3] + [token_count(60, 0, 1), token_count(90, 5, 11)]
+        gap = records[:2] + [None] + records[3:]
+        for streams, status in [
+            ([ours, dict(ours, bounds=[bound("delivery_review", 1, 3)])], "conflicting_bounds"),
+            ([dict(ours, records=reset, bounds=[bound("delivery_review", 2, 3)])], "invalid_counter"),
+            ([dict(ours, records=gap, bounds=[bound("delivery_review", 1, 3)])], "invalid_counter"),
+        ]:
+            with self.subTest(status=status):
+                failed, totals, usage, _ = replay(streams)
+                self.assertEqual(failed[0], ("delivery_review", "b1", 0, status, None))
+                self.assertIsNone(totals[("delivery_review", "b1", 0)])
+        after_reset = dict(ours, records=reset, bounds=[bound("delivery_review", 1, 2),
+                                                        bound("verification", 3, 4)])
+        self.assertEqual(replay([after_reset])[1], expected | {("verification", "b1", 0): 40})
+
+        sample = dict(revision="b1", source="manual", input_tokens=200, cached_input_tokens=0, output_tokens=20)
+        manual, totals, _, _ = replay([ours], local_usage={"123": sample})
+        self.assertEqual(manual[0], ("delivery_review", "b1", 0, "manual_conflict", None))
+        self.assertEqual(totals[("delivery_review", "b1", 0)], 220)
 
     def test_external_candidate_failure_pauses_without_reserving_a_correction(self):
         gh = SimulatedGitHub()
