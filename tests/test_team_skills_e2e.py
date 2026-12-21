@@ -881,7 +881,10 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         for script, field, data in [("check_dossier", "comments", case),
                                     ("summarize_metrics", "entries", baseline[0])]:
             verification = data[field][1]
-            for conflict in (dict(verification, ticket="#202"), dict(verification, pr="#105")):
+            conflicts = [dict(verification, ticket="#202"), dict(verification, pr="#105")]
+            if script == "check_dossier":
+                conflicts.append({key: value for key, value in verification.items() if key != "ticket"})
+            for conflict in conflicts:
                 for pair in ([verification, conflict], [conflict, verification]):
                     with self.subTest(script=script, first=pair[0] == verification, conflict=conflict):
                         assert_unverified(script, dict(data, **{field: pair}), event="c-verify-b1")
