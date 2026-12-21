@@ -408,6 +408,29 @@ Cache is part of input, so total tokens here are 120.
 Both commands show `stage_usage` rows and per-field coverage over unique attributable events, with null and a reason for unknown measurements.
 Never collect transcripts or private identifiers, request telemetry, include measurements in public checkpoints or handoffs, or delay delivery when measurements are unavailable.
 
+For one Codex stage, explicitly pass `--codex-window FILE` to both local report commands.
+Omit the option to disable import.
+Use a private metadata-only export (owner access only, outside the checkout) from a single authorized, exclusive stream.
+Keep the ordered Codex `event_msg` token counts from that stream and supply the zero-based baseline and closing record indices.
+Capture the baseline immediately before the stage and the closing counter immediately after it, then bind the confirmed comment ID as a string.
+Skip import if the stream, boundaries or event are uncertain.
+This synthetic version 1 window shows the export format.
+
+```json
+{"version":1,"spec":"#88","ticket":"#93","event":"c-review-b1","revision":"b1","attempt":0,
+ "start":0,"end":1,"records":[
+   {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"cached_input_tokens":5,"output_tokens":4}}}},
+   {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":120,"cached_input_tokens":65,"output_tokens":24}}}}
+ ]}
+```
+
+The reader subtracts cumulative counts and reports `stage_usage.codex_import` locally.
+The reader rejects invalid tickets, invalid attempts and conflicting event bindings before counting tokens, even if the report filters or deduplicates the conflicting record.
+Both reports treat records with identical content under different IDs as one event, so a conflict recorded under any of its IDs rejects the import for every ID, in any input order.
+Existing manual samples take precedence on conflict.
+The reader scans no sessions and writes no state.
+Delete the private export when finished replaying it.
+
 For the local metrics command, add optional `local_cohort` alongside `window` and `local_usage`.
 Supply the complete list of rounds for that window, including failures, each with a stable unique round ID, canonical spec, explicit final acceptance and measured whole-round cost including descendants.
 

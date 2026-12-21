@@ -20,10 +20,56 @@ def public_alias(value):
             and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]{0,15}(?:-[a-zA-Z0-9]{1,16}|[.][0-9]{1,4})*", value))
 
 
+def is_dossier_comment(comment, case, identities):
+    if not isinstance(comment.get("author"), str) or comment["author"] not in identities:
+        return False
+    if comment.get("spec") != case.get("spec"):
+        return False
+    if comment.get("ticket") != case.get("ticket"):
+        return False
+    case_pr = case.get("pr")
+    comment_pr = comment.get("pr")
+    if case_pr is not None and comment_pr is not None and comment_pr != case_pr:
+        return False
+    return True
+
+
 def event_ids(entry):
     aliases = entry.get("duplicate_ids")
     events = [entry.get("id")] + (aliases if isinstance(aliases, list) else [])
     return [str(key) for key in events if type(key) in (str, int)]
+
+
+def conflicting_ids(entries, originals):
+    """IDs of events whose original snapshots disagree, across shared and merged IDs.
+
+    Identical content under different IDs is one event, and reports merge equivalent
+    records, so a conflict recorded under any alias must reach every alias regardless of
+    input order. Pending reservations can still resume.
+    """
+    def snapshot(item):
+        return json.dumps({key: value for key, value in item.items() if key not in ("id", "duplicate_ids")},
+                          sort_keys=True, default=str)
+
+    originals = [item for item in originals if isinstance(item, dict)]
+    links = [{("id", key) for key in event_ids(item)} for item in entries if isinstance(item, dict)]
+    links += [{("id", key) for key in event_ids(item)} | {("snapshot", snapshot(item))} for item in originals]
+    groups = []
+    for tokens in links:
+        for group in [group for group in groups if group & tokens]:
+            groups.remove(group)
+            tokens |= group
+        groups.append(tokens)
+    conflicts = set()
+    for group in groups:
+        completed = {
+            snapshot(item) for item in originals
+            if ("snapshot", snapshot(item)) in group
+            and not (item.get("stage") == "correction_reservation" and item.get("executed") is not True)
+        }
+        if len(completed) > 1:
+            conflicts |= {value for kind, value in group if kind == "id"}
+    return conflicts
 
 
 def measurement(entry, samples):
@@ -42,7 +88,7 @@ def measurement(entry, samples):
     return sample, reason
 
 
-def stage_usage(entries, samples, ticket=None):
+def stage_usage(entries, samples, ticket=None, codex_status=None):
     samples = samples if isinstance(samples, dict) else {}
     rows = []
     for entry in entries:
@@ -81,11 +127,16 @@ def stage_usage(entries, samples, ticket=None):
         rows.append(row)
 
     coverage = {key: f"{sum(row[key] is not None for row in rows)}/{len(rows)}" for key in FIELDS}
-    return {"rows": rows, "coverage": coverage}
+    report = {"rows": rows, "coverage": coverage}
+    if codex_status:
+        report["codex_import"] = codex_status
+    return report
 
 
 def usage_lines(report):
     yield "Local stage usage (cache included in input)"
+    if "codex_import" in report:
+        yield f"  Codex import: {report['codex_import']}"
     for row in report["rows"]:
         values = []
         for field in FIELDS:

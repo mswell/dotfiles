@@ -9,6 +9,7 @@ GitHub state machine without publishing real PRs or making network calls.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import shutil
@@ -819,16 +820,17 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         sample = dict(model="example-1", source="harness", input_tokens=100, cached_input_tokens=60,
                       output_tokens=20, duration_ms=450, revision="b1", session_id="private-id")
 
-        def run(script, data):
+        def run(script, data, *options):
             path = self.write_json("round.json", data)
-            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json", *options)
+            self.assertNotIn("private-id", result.stderr)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("private-id", result.stdout)
             return json.loads(result.stdout)
 
-        def replay(usage):
-            dossier = run("check_dossier", dict(case, **usage))
-            metrics = run("summarize_metrics", dict(dossier, **usage))
+        def replay(usage, *options):
+            dossier = run("check_dossier", dict(case, **usage), *options)
+            metrics = run("summarize_metrics", dict(dossier, **usage), *options)
             decision = run("plan_next_action", dict(gh.snapshot(), **usage))
             self.assertEqual(dossier["entries"][1]["verdict"], "PASS")
             self.assertEqual(dossier["merge_gate"], "eligible_for_merge_gate")
@@ -839,6 +841,132 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             return (dossier, metrics, decision), observed, executions, cost
 
         baseline, legacy, empty, missing = replay({})
+
+        def token_count(incoming, cached, outgoing):
+            counts = dict(input_tokens=incoming, cached_input_tokens=cached, output_tokens=outgoing)
+            return dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=counts)))
+
+        window = dict(version=1, spec="#88", ticket="#201", event="123", revision="b1", attempt=0,
+                      start=1, end=2, session_id="private-id",
+                      records=[token_count(1, 0, 0), token_count(20, 5, 4),
+                               token_count(120, 65, 24), token_count(500, 65, 30)])
+        path = self.write_json("private-id.json", window)
+        options = ("--codex-window", str(path))
+        unchanged, measured, executions, _ = replay({}, *options)
+        self.assertEqual(unchanged, baseline)
+        self.assertEqual(measured["coverage"]["total_tokens"], "1/2")
+        self.assertEqual(executions["token_coverage"], "1/2")
+        row = measured["rows"][0]
+        for key in ("input_tokens", "cached_input_tokens", "output_tokens", "source"):
+            self.assertEqual(row[key], sample[key])
+        self.assertEqual(row["total_tokens"], 120)
+
+        def assert_unverified(script, data, **changes):
+            self.write_json(path.name, dict(window, **changes))
+            report = run(script, data, *options)
+            self.assertEqual(report["stage_usage"]["codex_import"], "unverified_binding")
+            self.assertTrue(all(row["total_tokens"] is None for row in report["stage_usage"]["rows"]))
+            if script == "check_dossier":
+                assert_unverified("summarize_metrics", report, **changes)
+            if "execution_usage" in report:
+                self.assertEqual(report["execution_usage"]["token_coverage"], "0/1")
+
+        event = baseline[0]["entries"][0]
+        for ticket, attempt, requested in [(None, 0, 0), ("#201", -1, -1), ("#201", False, 0)]:
+            with self.subTest(ticket=ticket, attempt=attempt):
+                data = dict(spec="#88", entries=[dict(event, attempt=attempt)])
+                if ticket:
+                    data["ticket"] = ticket
+                assert_unverified("summarize_metrics", data, ticket=ticket, attempt=requested)
+
+        for script, field, data in [("check_dossier", "comments", case),
+                                    ("summarize_metrics", "entries", baseline[0])]:
+            verification = data[field][1]
+            conflicts = [dict(verification, ticket="#202"), dict(verification, pr="#105")]
+            if script == "check_dossier":
+                conflicts.append({key: value for key, value in verification.items() if key != "ticket"})
+            for conflict in conflicts:
+                for pair in ([verification, conflict], [conflict, verification]):
+                    with self.subTest(script=script, first=pair[0] == verification, conflict=conflict):
+                        assert_unverified(script, dict(data, **{field: pair}), event="c-verify-b1")
+
+        verification = case["comments"][1]
+        conflicts = [dict(verification, author=author) for author in ("other", None, [])]
+        conflicts.extend({k: v for k, v in verification.items() if k != field} for field in ("spec", "ticket"))
+        conflicts.append(dict(verification, revision=None))
+        for excluded in conflicts:
+            for pair in ([verification, excluded], [excluded, verification]):
+                for script, field in [("summarize_metrics", "entries"), ("check_dossier", "comments")]:
+                    with self.subTest(script=script, first=pair[0] == verification, conflict=excluded):
+                        assert_unverified(script, dict(case, **{field: pair}), event="c-verify-b1")
+
+        for conflict in [dict(verification, verdict="FAIL"), dict(verification, evidence="different")]:
+            for pair in ([verification, conflict], [conflict, verification]):
+                for script, field in [("summarize_metrics", "entries"), ("check_dossier", "comments")]:
+                    with self.subTest(script=script, conflict=conflict, first=pair[0] == verification):
+                        assert_unverified(script, dict(case, **{field: pair}), event="c-verify-b1")
+
+        completed = dict(verification, stage="correction_reservation", executed=True, resulting_head="b2")
+        for other in (dict(completed, resulting_head="b3"), dict(completed, evidence="different")):
+            for pair in ([completed, other], [other, completed]):
+                dossier = run("check_dossier", dict(case, comments=pair), *options)
+                for report in (dossier, run("summarize_metrics", dossier, *options),
+                               run("summarize_metrics", dict(case, entries=pair), *options)):
+                    self.assertEqual(report["stage_usage"]["codex_import"], "unverified_binding")
+        pending = dict(completed, executed=False, resulting_head=None)
+        resumed = run("summarize_metrics", dict(case, entries=[pending, completed]), *options)
+        self.assertEqual(resumed["stage_usage"]["codex_import"], "imported")
+
+        # A conflict under any alias of a merged event reaches every alias in both reports.
+        for group in ([verification, dict(verification, id="other"), dict(verification, evidence="incompatible")],
+                      [completed, dict(completed, id="other", resulting_head="b3")]):
+            for items in itertools.permutations(group):
+                for alias in ("other", "c-verify-b1"):
+                    with self.subTest(items=items, alias=alias):
+                        self.write_json(path.name, dict(window, event=alias))
+                        dossier = run("check_dossier", dict(case, comments=list(items)), *options)
+                        for report in (dossier, run("summarize_metrics", dossier, *options),
+                                       run("summarize_metrics", dict(case, entries=list(items)), *options)):
+                            self.assertEqual(report["stage_usage"]["codex_import"], "unverified_binding")
+        copy = [verification, dict(verification, id="other")]
+        self.write_json(path.name, dict(window, event="other"))
+        dossier = run("check_dossier", dict(case, comments=copy), *options)
+        for report in (dossier, run("summarize_metrics", dict(case, entries=copy), *options)):
+            self.assertEqual(report["stage_usage"]["codex_import"], "imported")
+
+        no_stage = {key: value for key, value in event.items() if key != "stage"}
+        assert_unverified("summarize_metrics", dict(baseline[0], entries=[no_stage]))
+        contradictory = dict(case["comments"][0], revision="b2")
+        assert_unverified("check_dossier", dict(case, comments=[contradictory]))
+        assert_unverified("summarize_metrics", dict(baseline[0], entries=[contradictory]), revision="b2")
+        self.write_json(path.name, window)
+        manual = {"local_usage": {"123": dict(sample, source="manual", input_tokens=200)}}
+        unchanged, conflict, executions, _ = replay(manual, *options)
+        self.assertEqual(unchanged, baseline)
+        self.assertEqual(conflict["codex_import"], "manual_conflict")
+        self.assertEqual(conflict["rows"][0]["total_tokens"], 220)
+
+        for change, reason in [
+            (None, "unavailable"),
+            (dict(version=2), "unsupported_version"),
+            (dict(start=None), "invalid_bounds"),
+            (dict(records=[None, None, window["records"][2]]), "invalid_counter"),
+            (dict(records=[None, token_count(200, 0, 0), window["records"][2]]), "invalid_counter"),
+            (dict(start=0, records=[token_count(20, 5, 4), token_count(5, 1, 1),
+                                    window["records"][2]]), "invalid_counter"),
+            (dict(attempt=1), "unverified_binding"),
+        ]:
+            with self.subTest(change=change):
+                if change is None:
+                    path.unlink()
+                else:
+                    self.write_json(path.name, dict(window, **change))
+                unchanged, unknown, executions, _ = replay({}, *options)
+                self.assertEqual(unchanged, baseline)
+                self.assertEqual(executions, empty)
+                self.assertEqual(unknown["coverage"]["total_tokens"], "0/2")
+                self.assertEqual(unknown["codex_import"], reason)
+
         actual, usage, partial, _ = replay({"local_usage": {"123": sample}})
         self.assertEqual(empty["token_coverage"], "0/2")
         self.assertEqual(partial["token_coverage"], "1/2")

@@ -7,7 +7,8 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
-from stage_usage import stage_usage, usage_lines
+from codex_usage import import_window
+from stage_usage import conflicting_ids, event_ids, is_dossier_comment, stage_usage, usage_lines
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -137,20 +138,6 @@ def validate_handoffs(case, scope, errors):
             )
 
     return len(handoffs)
-
-
-def is_attributable(comment, case, identities):
-    if comment.get("author") not in identities:
-        return False
-    if comment.get("spec") != case.get("spec"):
-        return False
-    if comment.get("ticket") != case.get("ticket"):
-        return False
-    case_pr = case.get("pr")
-    comment_pr = comment.get("pr")
-    if case_pr is not None and comment_pr is not None and comment_pr != case_pr:
-        return False
-    return True
 
 
 def normalize_delivery_review(comment, loc, current_head, errors):
@@ -371,7 +358,7 @@ def evaluate_merge_gate(entries, current_head, verifier_isolation_available):
     return "eligible_for_merge_gate", "isolated_verification_passed"
 
 
-def check_dossier(case):
+def check_dossier(case, codex_window=None):
     errors = []
     if not isinstance(case, dict):
         return None, ["top-level JSON must be an object"]
@@ -407,14 +394,16 @@ def check_dossier(case):
     seen_keys = {}
     deduplicated = 0
     ignored_unattributed = 0
+    ambiguous_ids = set()
 
     for index, comment in enumerate(comments):
         loc = f"comments[{index}]"
         if not isinstance(comment, dict):
             errors.append(f"{loc}: expected object")
             continue
-        if not is_attributable(comment, case, identities_set):
+        if not is_dossier_comment(comment, case, identities_set):
             ignored_unattributed += 1
+            ambiguous_ids.update(event_ids(comment))
             continue
 
         scan_private_content(comment, loc, errors)
@@ -429,6 +418,8 @@ def check_dossier(case):
         else:
             entry = normalize_other_stage(comment, loc, current_head, errors)
 
+        if comment.get("ambiguous_binding") or comment.get("revision", entry["head"]) != entry["head"]:
+            ambiguous_ids.update(event_ids(comment))
         key = equivalence_key(entry)
         if key in seen_keys:
             deduplicated += 1
@@ -448,6 +439,12 @@ def check_dossier(case):
                 review_modalities[modality] += 1
 
     merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
+    # Preserve collisions for downstream readers without copying excluded comments.
+    ambiguous_ids |= conflicting_ids(entries, comments)
+    for entry in entries:
+        if ambiguous_ids.intersection(event_ids(entry)):
+            entry["ambiguous_binding"] = True
+    samples, status = import_window(codex_window, case, entries, comments)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count
     legacy_count = sum(1 for entry in entries if entry["legacy"])
@@ -472,7 +469,7 @@ def check_dossier(case):
         "merge_gate": merge_gate,
         "merge_gate_reason": merge_gate_reason,
         "entries": entries,
-        "stage_usage": stage_usage(entries, case.get("local_usage"), case.get("ticket")),
+        "stage_usage": stage_usage(entries, samples, case.get("ticket"), status),
     }
     return result, []
 
@@ -505,6 +502,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dossier", type=Path)
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit reconstructed dossier as JSON")
+    parser.add_argument("--codex-window", help="Read a private Codex metadata window locally")
     args = parser.parse_args()
     try:
         case = json.loads(args.dossier.read_text(encoding="utf-8"))
@@ -512,7 +510,7 @@ def main():
         print(str(error), file=sys.stderr)
         return 1
 
-    result, errors = check_dossier(case)
+    result, errors = check_dossier(case, args.codex_window)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
