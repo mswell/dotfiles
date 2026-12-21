@@ -508,6 +508,8 @@ def summarize_metrics(data, codex_window=None):
     seen_entry_semantics = set()
     finding_entries = []
     usage_events = {}
+    bindings = {}
+    ambiguous_ids = set()
     unique_entries = []
     dossier_duplicates_removed = 0
 
@@ -539,6 +541,11 @@ def summarize_metrics(data, codex_window=None):
             # Verdict, disposition and failure class can change as the same attempt completes.
             semantic_key = semantic_key[:6]
         usage_key = (semantic_key, None if reservation else equivalence_key(clean_entry))
+        # Keep conflicting evidence visible to import even if ID deduplication drops it.
+        if codex_window is not None:
+            for alias in event_ids(clean_entry):
+                if bindings.setdefault(alias, usage_key) != usage_key:
+                    ambiguous_ids.add(alias)
         # A resumed reservation can supply proof of execution after the first snapshot.
         if (reservation and usage_key in usage_events
                 and clean_entry.get("executed") is True and is_nonempty_str(clean_entry.get("resulting_head"))):
@@ -961,6 +968,9 @@ def summarize_metrics(data, codex_window=None):
         "regressions": all_regressions,
     }
 
+    for event in usage_events.values():
+        if ambiguous_ids.intersection(event_ids(event)):
+            event["ambiguous_binding"] = True
     samples, status = import_window(codex_window, data, usage_events.values(), raw_entries)
     return {
         "spec": spec,
