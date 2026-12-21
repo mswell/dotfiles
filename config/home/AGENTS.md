@@ -7,16 +7,24 @@
 - Follow the project convention for maintaining `CHANGELOG.md`.
 - Update generated files through their source or generator.
 - Prefer small, in-scope increments with observable acceptance criteria.
+- Before implementing a change, identify what observable evidence would demonstrate success and what would expose a failure.
+- Scale verification and human oversight to the impact and reversibility of the action.
+- Proceed autonomously with reversible, in-scope work.
+- Obtain explicit authorization for irreversible or high-impact external actions unless already authorized.
 - Use the simplest design that delivers the full approved scope; incremental delivery is not permission to omit requirements.
 - When fixing or extending an existing deliverable, inspect its user-facing workflows first and preserve the features outside the requested change.
 - If completing the request would require replacing the deliverable, removing features, or narrowing scope, explain what would be lost and get explicit approval before proceeding with that alternative.
-- Before declaring completion, verify both the requested change and the affected existing workflows; state what you could not verify.
+- Before declaring completion, verify the requested change and affected existing workflows through the actual user or consumer interface whenever practical.
+- Compare observed results with expectations independent of the implementation and state what you could not verify.
 - Communicate risks and limitations proportionally to verified evidence, distinguishing confirmed facts, conditional risks, and unknowns.
 - Before presenting a dependency or default configuration as an obstacle, verify supported alternatives and explain their practical trade-offs alongside the limitation.
 - Avoid alarmist framing or categorical warnings based on incomplete research; investigate first and state uncertainty plainly.
 - Use TDD at clear seams and run narrow feedback loops before broader validation.
 - For bug fixes, reproduce the user-visible failure and preserve it as a focused regression test when practical.
 - When a regression test is impractical, document the validation evidence and the limitation preventing automation.
+- When corrected on a recurring mistake, prefer preventing it within the approved scope through architecture, types, lint, or deterministic tests.
+- Demonstrate that the safeguard catches the original failure and accepts the corrected behavior.
+- Reserve new agent instructions for judgment calls that cannot be enforced mechanically.
 - Keep tests focused on observable behavior, including relevant boundary and failure cases.
 - Keep lint, tests, and flakiness clean for the changed surface.
 - Before completing the task, stop only local development servers you started for that task and that are no longer needed.
