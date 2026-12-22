@@ -502,6 +502,7 @@ def check_dossier(case, codex_window=None):
 
     scope = validate_authorized_scope(case, errors)
     expected_pr = case.get("pr") or (scope.get("pr") if scope is not None else None)
+    dossier_scope = dict(case, pr=expected_pr)
     correction_scope = dict(case, pr=None)
     handoff_count = validate_handoffs(case, scope, errors)
 
@@ -525,7 +526,7 @@ def check_dossier(case, codex_window=None):
             continue
         stage = comment.get("stage")
         is_correction = stage in CORRECTION_STAGES
-        attribution_scope = correction_scope if is_correction else case
+        attribution_scope = correction_scope if is_correction else dossier_scope
         if (not is_dossier_comment(comment, attribution_scope, identities_set)
                 or (is_correction and correction_is_from_other_pr(comment, expected_pr))):
             ignored_unattributed += 1
@@ -563,12 +564,16 @@ def check_dossier(case, codex_window=None):
                 entry.pop("disposition")
         aliases = event_ids({"duplicate_ids": comment.get("duplicate_ids")})
         entry["duplicate_ids"].extend(aliases)
-        if comment.get("executed") is False:
+        if stage in ("delivery_review", "verification") and comment.get("executed") is False:
             entry["executed"] = False
         key = equivalence_key(entry)
         if key in seen_keys:
             deduplicated += 1
-            seen_keys[key]["duplicate_ids"].extend([entry.get("id"), *aliases])
+            event = seen_keys[key]
+            event["duplicate_ids"].extend([entry.get("id"), *aliases])
+            # A replay that may have run stays in coverage as an ambiguous execution.
+            if stage in ("delivery_review", "verification") and entry.get("executed") is not False:
+                event.pop("executed", None)
         else:
             seen_keys[key] = entry
             entries.append(entry)
@@ -596,7 +601,7 @@ def check_dossier(case, codex_window=None):
     for entry in entries:
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True
-    samples, status = import_window(codex_window, case, entries, comments)
+    samples, status = import_window(codex_window, dossier_scope, entries, comments)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count
     legacy_count = sum(1 for entry in entries if entry["legacy"])

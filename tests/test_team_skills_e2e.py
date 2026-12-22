@@ -981,6 +981,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         foreign = dict(review, pr="#999")
         for left, right in [(outcome, verification), (review, verification),
                             (reservation, verification),
+                            (dict(verification, executed=False), verification),
+                            (dict(verification, id="no-run", executed=False), verification),
                             (verification, foreign),
                             (verification, dict(review, author="outside-round")),
                             (outcome, dict(verification, id="alias", duplicate_ids=["p"]))]:
@@ -997,7 +999,12 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                                           executions["interval_coverage"], executions["activity_ms"]["ci"]),
                                          (None, "1/2", "1/2", 7))
                         self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 0)
-                        self.assertEqual(report["stage_usage"]["coverage"]["total_tokens"], "1/2")
+                        stage_report = report["stage_usage"]
+                        self.assertEqual(stage_report["coverage"]["total_tokens"], "1/2")
+                        disputed, measured = stage_report["rows"]
+                        self.assertIsNone(disputed["total_tokens"])
+                        self.assertEqual(disputed["unknown"]["input_tokens"], "ambiguous_binding")
+                        self.assertEqual(measured["total_tokens"], 7)
                         if "counted_tokens" in executions:
                             self.assertEqual(executions["counted_tokens"], 7)
 
@@ -1019,6 +1026,16 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                         executions = report["execution_usage"]
                         self.assertEqual((executions["total_tokens"], executions["token_coverage"]), (107, "2/2"))
                         self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], corrections)
+
+        fallback_scope = dict(case, pr=None)
+        entries = [verification, dict(foreign, id="foreign"), independent]
+        scoped_usage = dict(usage, foreign=dict(usage["p"], input_tokens=80))
+        reconstructed = run("check_dossier", dict(fallback_scope, current_head="b4", comments=entries,
+                                                  local_usage=scoped_usage), expect_unattributed=False)
+        self.assertEqual(reconstructed["counts"]["ignored_unattributed"], 1)
+        self.assertEqual(reconstructed["stage_usage"]["coverage"]["total_tokens"], "2/2")
+        report = run("summarize_metrics", dict(reconstructed, local_usage=scoped_usage), expect_unattributed=False)
+        self.assertEqual(report["execution_usage"]["total_tokens"], 107)
 
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
