@@ -1011,9 +1011,10 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                                 tree = report["execution_usage"]
                                 if variant in ("canonical", "legacy", "compatible", "foreign_pr"):
                                     self.assertEqual((tree["total_tokens"], tree["token_coverage"]), (116, "2/2"))
+                                elif variant == "sample_conflict":
+                                    self.assertEqual((tree["total_tokens"], tree["executions"]), (None, 2))
                                 elif variant != "distinct_attempt":
-                                    self.assertEqual((tree["total_tokens"], tree["token_coverage"]),
-                                                     (None, "1/2" if variant == "sample_conflict" else "0/1"))
+                                    self.assertEqual((tree["total_tokens"], tree["token_coverage"]), (None, "0/1"))
                                 self.assertEqual(report["stage_usage"], dossier["stage_usage"])
                             usage = dossier["stage_usage"]
                             rows = [row for row in usage["rows"] if row["stage"] == parent["stage"]]
@@ -1027,6 +1028,11 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                             else:
                                 self.assertEqual([row["total_tokens"] for row in rows],
                                                  [None] if variant == "sample_conflict" else [100])
+                            if variant == "sample_conflict":
+                                row, = rows
+                                self.assertEqual(row["unknown"]["input_tokens"], "conflicting_samples")
+                                child_row, = [row for row in usage["rows"] if row["stage"] == "verification"]
+                                self.assertEqual(child_row["total_tokens"], 16)
                             if use_window:
                                 bound, = usage["codex_import"]["bounds"]
                                 expected = "ambiguous_binding" if variant in ("input_conflict", "result_conflict") else "imported"
