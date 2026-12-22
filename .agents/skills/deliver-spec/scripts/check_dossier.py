@@ -10,7 +10,7 @@ sys.dont_write_bytecode = True
 from codex_usage import import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
 from stage_usage import (conflicting_ids, event_ids, is_dossier_comment, label, mark_collisions,
-                         stage_usage, usage_lines)
+                         public_alias, stage_usage, usage_lines)
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -298,17 +298,15 @@ def is_revision_label(value):
     )
 
 
-def is_input_revision(value):
-    # Input refs can be qualified or use shorthand. Keep paths and private IDs out of the checkpoint.
-    if (not isinstance(value, str) or not value or value in ("@", ".") or value.endswith(".")
-            or ".." in value or "@{" in value or re.search(r"[\x00-\x20\x7f~^:?*\[\]\\]", value)):
+def shareable_input_revision(value):
+    if not isinstance(value, str):
         return False
-    if re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", value):
-        return False
-    return all(part and not part.startswith(".") and not part.endswith(".lock")
-               and not part.lower().startswith(("sk-", "pk-", "sess-", "session-"))
-               and not re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", part, re.IGNORECASE)
-               for part in value.split("/"))
+    if value.startswith(("refs/heads/", "refs/tags/", "refs/remotes/")):
+        return all(re.fullmatch(r"[\w.-]+", part) and not part.startswith(".")
+                   and not part.lower().startswith(("sk-", "pk-", "sess-", "session-"))
+                   and not re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", part, re.I)
+                   for part in value.split("/")[2:])
+    return public_alias(value) or re.fullmatch(r"[a-fA-F0-9]{1,64}", value)
 
 
 def correction_head(comment):
@@ -353,15 +351,16 @@ def normalize_other_stage(comment, loc, current_head, errors):
             entry["executed"] = comment["executed"]
         if is_revision_label(comment.get("resulting_head")):
             entry["resulting_head"] = comment["resulting_head"]
-        if is_input_revision(comment.get("input_head")):
+        if shareable_input_revision(comment.get("input_head")):
             entry["input_head"] = comment["input_head"]
+        elif is_nonempty_str(comment.get("input_head")) or comment.get("input_head_redacted") is True:
+            entry["input_head_redacted"] = True
     return entry
 
 
 def correction_revisions_conflict(comment, head):
     resulting_head = comment.get("resulting_head")
     return (comment.get("revision", head) != head
-            or ("input_head" in comment and not is_input_revision(comment["input_head"]))
             or (resulting_head is not None and not is_revision_label(resulting_head)))
 
 
@@ -396,6 +395,8 @@ def correction_outcome_is_unbound(comment, expected_pr):
         return True
     if (not legacy or "disposition" in comment) and comment.get("disposition") not in ("success", "stale", "blocked"):
         return True
+    if "input_head" in comment and not is_nonempty_str(comment["input_head"]):
+        return True
     if "executed" in comment and type(comment["executed"]) is not bool:
         return True
     head = correction_head(comment)
@@ -416,6 +417,13 @@ def correction_execution(entry):
 
 def correction_attempt_is_ambiguous(snapshots, collisions):
     input_heads = {head for _, head in snapshots if is_nonempty_str(head)}
+    redacted_inputs = {
+        tuple(event_ids(entry)) for entry, head in snapshots
+        if not is_nonempty_str(head) and entry.get("input_head_redacted") is True
+    }
+    # An omitted input makes no claim. A redaction means comparison with another explicit input is unavailable.
+    if redacted_inputs and (input_heads or len(redacted_inputs) > 1):
+        return True
     resulting_heads = set()
     execution_facts = set()
     prs = set()
@@ -497,7 +505,8 @@ def equivalence_key(entry):
             "disposition": entry.get("disposition"),
             "correction": [entry.get("executed"), entry.get("resulting_head")]
             if entry.get("stage") in CORRECTION_STAGES else None,
-            "input_head": entry.get("input_head") if entry.get("stage") == "correction_outcome" else None,
+            "correction_input": [entry.get("input_head"), entry.get("input_head_redacted")]
+            if entry.get("stage") == "correction_outcome" else None,
             "evidence": entry.get("evidence"),
             "gaps": entry.get("gaps"),
             "limits": entry.get("limits"),
@@ -627,8 +636,10 @@ def check_dossier(case, codex_window=None):
             event["duplicate_ids"].extend([entry.get("id"), *aliases])
             if stage == "correction_outcome":
                 merge_correction_outcome_ids(event, entry)
-            if stage == "correction_reservation" and "input_head" in entry:
-                event.setdefault("input_head", entry["input_head"])
+            if stage == "correction_reservation":
+                for field in ("input_head", "input_head_redacted"):
+                    if field in entry:
+                        event.setdefault(field, entry[field])
             # A replay that may have run stays in coverage as an ambiguous execution.
             if stage in ("delivery_review", "verification") and entry.get("executed") is not False:
                 event.pop("executed", None)

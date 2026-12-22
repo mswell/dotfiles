@@ -123,22 +123,31 @@ class DeliverSpecDossierTest(unittest.TestCase):
         self.assertEqual(self.correction_metrics(case, [*entries, dict(parent, input_head="a0")],
                                                  reconstructed=True), (0, 1, None, "0/1"))
 
-        for name in ("refs/heads/release_candidate/_next", "release/next", "release/versão"):
+        for name in ("refs/heads/release_candidate/_next", "refs/heads/release/versão"):
             with self.subTest(ref=name):
                 ref = dict(parent, input_head=name)
                 entries = self.reconstructed_entries(dict(case, comments=[ref, child]))
                 self.assertEqual(entries[0]["input_head"], name)
                 self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), (1, 2, 116, "2/2"))
 
-        for name in ("session-fixture", "fixture@example.test", "/Users/fixture/notes",
+        input_omitted = {key: value for key, value in parent.items() if key != "input_head"}
+        input_omitted.update(id="q", legacy=True)
+        for name in ("release/next", "release/with]bracket", "session-fixture", "测试@例子.测试",
+                     "fixtures/private-session-id.txt", "/Users/fixture/notes",
                      "11111111-2222-3333-4444-555555555555"):
-            with self.subTest(private=name):
-                private = dict(parent, input_head=name)
-                entries = self.reconstructed_entries(dict(case, comments=[private, child]))
-                self.assertNotIn(name, json.dumps(entries))
-                expected = (0, 1, None, "0/1")
-                self.assertEqual(self.correction_metrics(case, [private, child]), expected)
-                self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), expected)
+            with self.subTest(input=name):
+                unshared = dict(parent, input_head=name)
+                checked = self.reconstructed_entries(dict(case, comments=[unshared, child]))
+                self.assertNotIn(name, json.dumps(checked, ensure_ascii=False))
+                self.assertTrue(checked[0]["input_head_redacted"])
+                expected = (1, 2, 116, "2/2")
+                self.assertEqual(self.correction_metrics(case, [unshared, child]), expected)
+                self.assertEqual(self.correction_metrics(case, checked, reconstructed=True), expected)
+                self.assertEqual(self.correction_metrics(case, [*checked, input_omitted], reconstructed=True),
+                                 expected)
+                competitor = dict(input_omitted, input_head="a0")
+                self.assertEqual(self.correction_metrics(case, [*checked, competitor], reconstructed=True),
+                                 (0, 1, None, "0/1"))
 
     def test_dossier_correction_nonexecution_does_not_credit_child(self):
         for change in ({"disposition": "blocked"}, {"executed": False},
