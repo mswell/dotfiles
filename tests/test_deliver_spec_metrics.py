@@ -88,6 +88,18 @@ class DeliverSpecMetricsTest(unittest.TestCase):
             self.assertEqual(report["execution_usage"]["executions"], count)
             self.assertEqual(report["execution_usage"]["total_tokens"], 5 if count else None)
 
+    def test_invalid_correction_identity_does_not_prevent_independent_usage(self):
+        outcome = dict(id="outcome", stage="correction_outcome", ticket={}, pr="#8", attempt=1,
+                       head="b2", resulting_head="b2", disposition="success")
+        verification = dict(id="verify", stage="verification", ticket="#1", attempt=[], head="b2")
+        data = dict(spec="#1", entries=[outcome, verification],
+                    local_usage={"verify": dict(revision="b2", input_tokens=4, output_tokens=1)})
+        response = self.run_summarizer(self.write_case(data))
+        self.assertEqual(response.returncode, 0, response.stderr)
+        report = json.loads(response.stdout)
+        self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 0)
+        self.assertEqual(report["execution_usage"]["total_tokens"], 5)
+
     def test_resumed_reservation_retains_execution_evidence(self):
         reservation = dict(id="r", stage="correction_reservation", ticket="#1", attempt=1, revision="a",
                            disposition="reserved")

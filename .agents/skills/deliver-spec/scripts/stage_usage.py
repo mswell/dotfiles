@@ -118,7 +118,8 @@ def collapse_collisions(entries):
 
 
 def measurement(entry, samples):
-    if entry.get("conflicting_id"):
+    if (entry.get("conflicting_id")
+            or (entry.get("stage") == "correction_outcome" and entry.get("ambiguous_binding"))):
         return {}, "ambiguous_binding"
     candidates = [samples[key] for key in event_ids(entry) if isinstance(samples.get(key), dict)]
     revision = entry.get("revision") or entry.get("head")

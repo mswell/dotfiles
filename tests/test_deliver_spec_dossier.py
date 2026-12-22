@@ -91,6 +91,50 @@ class DeliverSpecDossierTest(unittest.TestCase):
                 entries = self.reconstructed_entries(case)
                 self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), expected)
 
+    def test_resumed_outcome_retains_explicit_input_for_conflict_checks(self):
+        case = self.correction_case()
+        parent, child = case["comments"]
+        legacy = {key: value for key, value in parent.items() if key not in ("input_head", "resulting_head")}
+        legacy.update(id="q", legacy=True)
+        case["local_usage"]["q"] = case["local_usage"]["p"]
+
+        # An equivalent snapshot without an input must not replace the known input.
+        no_input = {key: value for key, value in parent.items() if key != "input_head"}
+        no_input["id"] = "no-input"
+        for comments in ([parent, child], [no_input, parent, child], [parent, no_input, child]):
+            checked = self.reconstructed_entries(dict(case, comments=comments))
+            for replay, expected in [(legacy, (1, 2, 116, "2/2")),
+                                     (dict(legacy, input_head="a0"), (0, 1, None, "0/1"))]:
+                with self.subTest(order=[item["id"] for item in comments], replay=replay):
+                    self.assertEqual(self.correction_metrics(case, [*comments, replay]), expected)
+                    self.assertEqual(self.correction_metrics(case, [*checked, replay], reconstructed=True), expected)
+
+    def test_resumed_reservation_retains_input_without_exposing_private_values(self):
+        case = self.correction_case()
+        parent, child = case["comments"]
+        reservation = dict(parent, id="reserved", stage="correction_reservation", head="b1", disposition="reserved")
+        reservation.pop("executed")
+        reservation.pop("resulting_head")
+        no_input = {key: value for key, value in reservation.items() if key != "input_head"}
+        no_input["id"] = "no-input"
+        entries = self.reconstructed_entries(dict(case, comments=[no_input, reservation, child]))
+        self.assertEqual([entry["input_head"] for entry in entries if entry["stage"] == "correction_reservation"],
+                         ["b1"])
+        self.assertEqual(self.correction_metrics(case, [*entries, dict(parent, input_head="a0")],
+                                                 reconstructed=True), (0, 1, None, "0/1"))
+
+        ref = dict(parent, input_head="refs/heads/release_candidate/next")
+        entries = self.reconstructed_entries(dict(case, comments=[ref, child]))
+        self.assertEqual(entries[0]["input_head"], ref["input_head"])
+        self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), (1, 2, 116, "2/2"))
+
+        private = dict(parent, input_head="session-fixture")
+        entries = self.reconstructed_entries(dict(case, comments=[private, child]))
+        self.assertNotIn("session-fixture", json.dumps(entries))
+        expected = (0, 1, None, "0/1")
+        self.assertEqual(self.correction_metrics(case, [private, child]), expected)
+        self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), expected)
+
     def test_dossier_correction_nonexecution_does_not_credit_child(self):
         for change in ({"disposition": "blocked"}, {"executed": False},
                        {"stage": "correction_reservation", "executed": False}):

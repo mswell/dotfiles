@@ -11,8 +11,9 @@ import sys
 sys.dont_write_bytecode = True
 from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correction_attempt_is_ambiguous,
                            correction_execution, correction_head, correction_is_from_other_pr,
-                           correction_outcome_is_unbound,
-                           correction_replay_snapshot, correction_revisions_conflict, equivalence_key)
+                           correction_outcome_is_unbound, correction_replay_snapshot,
+                           correction_revisions_conflict, correction_usage_events, equivalence_key,
+                           merge_correction_outcome_ids)
 from codex_usage import import_window
 from stage_usage import (NON_EXECUTION_STAGES, conflicting_ids, event_ids, execution_usage,
                          mark_collisions, public_alias, stage_usage, usage_lines)
@@ -601,6 +602,8 @@ def summarize_metrics(data, codex_window=None):
             if clean_entry.get("id") != event.get("id"):
                 aliases.append(clean_entry.get("id"))
             event["duplicate_ids"].extend(aliases)
+            if clean_entry.get("stage") == "correction_outcome":
+                merge_correction_outcome_ids(event, clean_entry)
             if (clean_entry.get("stage") not in NON_EXECUTION_STAGES
                     and clean_entry.get("executed") is not False and event.get("executed") is False):
                 event.pop("executed")
@@ -745,15 +748,18 @@ def summarize_metrics(data, codex_window=None):
         if has_passing_initial and not has_nonpassing_initial:
             first_pass_tickets.append(tid)
 
-    for pair, entry in executed_pairs.items():
-        aliases = {
-            key
-            for snapshot, _ in correction_attempts.get(pair, [])
-            if snapshot["stage"] == "correction_outcome" and correction_execution(snapshot) is True
-            for key in event_ids(snapshot)
-        }
-        if aliases:
-            executed_pairs[pair] = dict(entry, duplicate_ids=sorted(aliases | set(event_ids(entry))))
+    scope_ticket = data.get("ticket")
+    metered_events = correction_usage_events(
+        entry for entry in usage_events.values()
+        if (scope_pr is None or entry.get("pr") in (None, scope_pr))
+        and (scope_ticket is None or entry.get("ticket") in (None, scope_ticket))
+    )
+    for entry in metered_events:
+        if (entry.get("stage") == "correction_outcome" and not entry.get("ambiguous_binding")
+                and correction_execution(entry) is True):
+            pair = (as_clean_str(entry.get("ticket")), entry["attempt"])
+            if pair in executed_pairs:
+                executed_pairs[pair] = entry
 
     # Interrupted reservations separated from executed corrections
     interrupted_pairs = sorted(
@@ -1045,13 +1051,8 @@ def summarize_metrics(data, codex_window=None):
         "regressions": all_regressions,
     }
 
-    scope_ticket = data.get("ticket")
-    metered_events = [
-        entry for entry in usage_events.values()
-        if (scope_pr is None or entry.get("pr") in (None, scope_pr))
-        and (scope_ticket is None or entry.get("ticket") in (None, scope_ticket))
-    ]
-    samples, status = import_window(codex_window, dict(data, pr=scope_pr), metered_events, raw_entries)
+    originals = [correction_replay_snapshot(entry) for entry in raw_entries]
+    samples, status = import_window(codex_window, dict(data, pr=scope_pr), metered_events, originals)
     return {
         "spec": spec,
         "mode": "read_only",

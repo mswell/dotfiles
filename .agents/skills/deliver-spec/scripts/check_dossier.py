@@ -298,6 +298,16 @@ def is_revision_label(value):
     )
 
 
+def is_input_revision(value):
+    # Retain public Git refs as well as the compact revision labels in older checkpoints.
+    if not isinstance(value, str):
+        return False
+    if value.startswith(("refs/heads/", "refs/tags/", "refs/remotes/")):
+        parts = value.split("/")
+        return all(is_revision_label(part.replace("_", "-")) for part in parts[2:])
+    return is_revision_label(value)
+
+
 def correction_head(comment):
     head = comment.get("head")
     if head is not None:
@@ -340,12 +350,15 @@ def normalize_other_stage(comment, loc, current_head, errors):
             entry["executed"] = comment["executed"]
         if is_revision_label(comment.get("resulting_head")):
             entry["resulting_head"] = comment["resulting_head"]
+        if is_input_revision(comment.get("input_head")):
+            entry["input_head"] = comment["input_head"]
     return entry
 
 
 def correction_revisions_conflict(comment, head):
     resulting_head = comment.get("resulting_head")
     return (comment.get("revision", head) != head
+            or ("input_head" in comment and not is_input_revision(comment["input_head"]))
             or (resulting_head is not None and not is_revision_label(resulting_head)))
 
 
@@ -379,8 +392,6 @@ def correction_outcome_is_unbound(comment, expected_pr):
     if type(attempt) is not int or attempt < 0 or (not legacy and not 1 <= attempt <= MAX_CORRECTION_ATTEMPTS):
         return True
     if (not legacy or "disposition" in comment) and comment.get("disposition") not in ("success", "stale", "blocked"):
-        return True
-    if "input_head" in comment and not is_nonempty_str(comment["input_head"]):
         return True
     if "executed" in comment and type(comment["executed"]) is not bool:
         return True
@@ -427,6 +438,45 @@ def correction_attempt_is_ambiguous(snapshots, collisions):
             or {True, False}.issubset(execution_facts))
 
 
+def merge_correction_outcome_ids(entry, replay):
+    """Choose a stable primary ID when folding exact outcome snapshots."""
+    current = entry.get("id")
+    candidate = replay.get("id")
+    if type(candidate) in (str, int) and (type(current) not in (str, int) or str(candidate) < str(current)):
+        entry["id"] = candidate
+        entry["duplicate_ids"] = [alias for alias in entry["duplicate_ids"] if str(alias) != str(candidate)]
+        if type(current) in (str, int):
+            entry["duplicate_ids"].append(current)
+
+
+def correction_usage_events(entries):
+    """Coalesce bound outcomes of one execution after attempt and ID validation."""
+    events = []
+    groups = {}
+    for entry in entries:
+        ticket = entry.get("ticket")
+        revision = correction_head(entry)
+        if (entry.get("stage") != "correction_outcome" or entry.get("ambiguous_binding")
+                or correction_execution(entry) is not True or not is_revision_label(revision)
+                or not is_nonempty_str(ticket)):
+            events.append(entry)
+            continue
+        key = (ticket, entry.get("pr"), entry.get("attempt", 0), revision)
+        if key not in groups:
+            groups[key] = (len(events), [])
+            events.append(entry)
+        groups[key][1].append(entry)
+
+    for index, snapshots in groups.values():
+        if len(snapshots) < 2:
+            continue
+        # Prefer the canonical record for the bound event and keep every alias for samples and children.
+        primary = min(snapshots, key=lambda entry: (entry.get("legacy") is True, str(entry.get("id"))))
+        aliases = {alias for entry in snapshots for alias in event_ids(entry)}
+        events[index] = dict(primary, duplicate_ids=sorted(aliases - set(event_ids({"id": primary.get("id")}))))
+    return events
+
+
 def equivalence_key(entry):
     return json.dumps(
         {
@@ -444,6 +494,7 @@ def equivalence_key(entry):
             "disposition": entry.get("disposition"),
             "correction": [entry.get("executed"), entry.get("resulting_head")]
             if entry.get("stage") in CORRECTION_STAGES else None,
+            "input_head": entry.get("input_head") if entry.get("stage") == "correction_outcome" else None,
             "evidence": entry.get("evidence"),
             "gaps": entry.get("gaps"),
             "limits": entry.get("limits"),
@@ -571,6 +622,10 @@ def check_dossier(case, codex_window=None):
             deduplicated += 1
             event = seen_keys[key]
             event["duplicate_ids"].extend([entry.get("id"), *aliases])
+            if stage == "correction_outcome":
+                merge_correction_outcome_ids(event, entry)
+            if stage == "correction_reservation" and "input_head" in entry:
+                event.setdefault("input_head", entry["input_head"])
             # A replay that may have run stays in coverage as an ambiguous execution.
             if stage in ("delivery_review", "verification") and entry.get("executed") is not False:
                 event.pop("executed", None)
@@ -601,7 +656,9 @@ def check_dossier(case, codex_window=None):
     for entry in entries:
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True
-    samples, status = import_window(codex_window, dossier_scope, entries, comments)
+    metered_events = correction_usage_events(entries)
+    originals = [correction_replay_snapshot(comment) for comment in comments]
+    samples, status = import_window(codex_window, dossier_scope, metered_events, originals)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count
     legacy_count = sum(1 for entry in entries if entry["legacy"])
@@ -627,7 +684,7 @@ def check_dossier(case, codex_window=None):
         "merge_gate": merge_gate,
         "merge_gate_reason": merge_gate_reason,
         "entries": entries,
-        "stage_usage": stage_usage(entries, samples, case.get("ticket"), status),
+        "stage_usage": stage_usage(metered_events, samples, case.get("ticket"), status),
     }
     return result, []
 
