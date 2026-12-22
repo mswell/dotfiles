@@ -6,6 +6,7 @@ import re
 
 FIELDS = ("ticket", "attempt", "revision", "model", "source", "input_tokens", "cached_input_tokens",
           "output_tokens", "duration_ms", "total_tokens")
+NON_EXECUTION_STAGES = ("pause", "merge_intent", "correction_reservation", "correction_outcome")
 
 
 def label(value):
@@ -60,19 +61,64 @@ def conflicting_ids(entries, originals, normalize):
             groups.remove(group)
             tokens |= group
         groups.append(tokens)
-    conflicts = set()
+    snapshots = {snapshot(item): item for item in originals}
+    conflicts = {}
     for group in groups:
-        completed = {
-            snapshot(item) for item in originals
-            if ("snapshot", snapshot(item)) in group
-            and not (item.get("stage") == "correction_reservation" and item.get("executed") is not True)
-        }
-        if len(completed) > 1:
-            conflicts |= {value for kind, value in group if kind == "id"}
+        claims = [snapshots[value] for kind, value in group if kind == "snapshot"]
+        ids = frozenset(value for kind, value in group if kind == "id")
+        if any(item.get("conflicting_id") for item in claims) or incompatible_claims(claims):
+            conflicts.update(dict.fromkeys(ids, ids))
     return conflicts
 
 
+def incompatible_claims(claims):
+    # Reservation snapshots can evolve in place, but only for the same
+    # reservation. A pending reservation cannot share an ID with another stage.
+    if all(item.get("stage") == "correction_reservation" for item in claims):
+        bindings = {
+            json.dumps([item.get(key) for key in ("spec", "ticket", "pr", "author")]
+                       + [item.get("attempt", 0), item.get("revision") or item.get("head")], sort_keys=True)
+            for item in claims
+        }
+        if len(bindings) <= 1:
+            claims = [item for item in claims if item.get("executed") is True]
+    return len(claims) > 1
+
+
+def mark_collisions(entries, collisions):
+    # Preserve connections across reconstruction without exposing foreign aliases.
+    visible = {key for entry in entries for key in event_ids(entry)}
+    for entry in entries:
+        group = next((collisions[key] for key in event_ids(entry) if key in collisions), None)
+        if group is not None:
+            entry["conflicting_id"] = True
+            entry["ambiguous_binding"] = True
+            entry["duplicate_ids"] = sorted((group & visible) - set(event_ids({"id": entry.get("id")})))
+
+
+def collapse_collisions(entries):
+    """Give a conflict one unidentified row, even when several records claim it."""
+    footprints = {}
+    rows = []
+    for entry in entries:
+        if not entry.get("conflicting_id"):
+            rows.append(entry)
+            continue
+        ids = frozenset(event_ids(entry))
+        if ids not in footprints:
+            footprint = dict(duplicate_ids=sorted(ids), conflicting_id=True, ambiguous_binding=True,
+                             executed=False)
+            footprints[ids] = footprint
+            rows.append(footprint)
+        if (entry.get("stage") not in NON_EXECUTION_STAGES
+                and entry.get("executed") is not False):
+            footprints[ids].pop("executed", None)
+    return rows
+
+
 def measurement(entry, samples):
+    if entry.get("conflicting_id"):
+        return {}, "ambiguous_binding"
     candidates = [samples[key] for key in event_ids(entry) if isinstance(samples.get(key), dict)]
     revision = entry.get("revision") or entry.get("head")
     reason = "missing"
@@ -91,7 +137,7 @@ def measurement(entry, samples):
 def stage_usage(entries, samples, ticket=None, codex_status=None):
     samples = samples if isinstance(samples, dict) else {}
     rows = []
-    for entry in entries:
+    for entry in collapse_collisions(entries):
         revision = entry.get("revision") or entry.get("head")
         stage = entry.get("stage")
         row = {"stage": stage if isinstance(stage, str) and re.fullmatch(r"[a-z_]{1,64}", stage) else None, "unknown": {}}
@@ -161,8 +207,8 @@ def union_ms(intervals):
 def execution_usage(entries, samples, corrections):
     samples = samples if isinstance(samples, dict) else {}
     reservations = sum(entry.get("stage") == "correction_reservation" for entry in entries)
-    runs = [entry for entry in entries
-            if entry.get("stage") not in ("correction_reservation", "correction_outcome", "pause", "merge_intent")
+    runs = [entry for entry in collapse_collisions(entries)
+            if entry.get("stage") not in NON_EXECUTION_STAGES
             and entry.get("executed") is not False]
     runs.extend(corrections)
     ids = {}
@@ -191,7 +237,8 @@ def execution_usage(entries, samples, corrections):
         current = index
         seen = set()
         included = False
-        while current is not None and current not in invalid and current not in seen:
+        while (current is not None and current not in invalid and current not in seen
+               and not runs[current].get("conflicting_id")):
             seen.add(current)
             node = measurements[current]
             scope = node.get("scope", "exclusive")

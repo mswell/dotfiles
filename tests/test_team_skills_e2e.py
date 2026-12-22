@@ -950,6 +950,76 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                             if "counted_tokens" in tree:
                                 self.assertEqual(tree["counted_tokens"], 123 if counted else 7)
 
+    def test_installed_execution_collision_preserves_independent_measurement(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text(encoding="utf-8"))
+        verification = dict(case["comments"][1], id="p", attempt=1, head="b2")
+        review = dict(case["comments"][0], id="p", attempt=1, head="b2")
+        outcome = dict(id="p", author=verification["author"], spec=case["spec"],
+                       ticket=case["ticket"], pr=case["pr"], stage="correction_outcome",
+                       attempt=1, input_head="b1", head="b2", resulting_head="b2",
+                       disposition="success", executed=True)
+        independent = dict(verification, id="i", head="b4")
+        usage = {
+            "p": dict(revision="b2", input_tokens=100, output_tokens=0,
+                      intervals_ms=[["active", 0, 100]], model="PrivateModel"),
+            "i": dict(revision="b4", input_tokens=7, output_tokens=0, intervals_ms=[["ci", 2, 9]]),
+        }
+
+        def run(script, data, expect_unattributed=True):
+            path = self.write_json("collision-round.json", data)
+            proc = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            if expect_unattributed:
+                self.assertNotIn("PrivateModel", proc.stdout)
+            self.assertFalse(proc.stderr)
+            return json.loads(proc.stdout)
+
+        reservation = dict(outcome, stage="correction_reservation", head="b1", disposition="reserved")
+        reservation.pop("executed")
+        reservation.pop("resulting_head")
+        foreign = dict(review, pr="#999")
+        for left, right in [(outcome, verification), (review, verification),
+                            (reservation, verification),
+                            (verification, foreign),
+                            (verification, dict(review, author="outside-round")),
+                            (outcome, dict(verification, id="alias", duplicate_ids=["p"]))]:
+            for pair in [(left, right), (right, left)]:
+                entries = [*pair, independent]
+                with self.subTest(pair=pair):
+                    reconstructed = run("check_dossier", dict(case, current_head="b4", comments=entries,
+                                                              local_usage=usage))
+                    self.assertEqual(reconstructed["stage_usage"]["coverage"]["total_tokens"], "1/2")
+                    for data in [dict(case, entries=entries), reconstructed]:
+                        report = run("summarize_metrics", dict(data, local_usage=usage))
+                        executions = report["execution_usage"]
+                        self.assertEqual((executions["total_tokens"], executions["token_coverage"],
+                                          executions["interval_coverage"], executions["activity_ms"]["ci"]),
+                                         (None, "1/2", "1/2", 7))
+                        self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 0)
+                        self.assertEqual(report["stage_usage"]["coverage"]["total_tokens"], "1/2")
+                        if "counted_tokens" in executions:
+                            self.assertEqual(executions["counted_tokens"], 7)
+
+        for left, right, corrections in [
+            (verification, dict(verification), 0),
+            (verification, dict(foreign, id="foreign"), 0),
+            (outcome, dict(outcome, id="alias"), 1),
+            (reservation, dict(reservation, executed=True, resulting_head="b2", legacy=True), 1),
+        ]:
+            for pair in [(left, right), (right, left)]:
+                entries = [*pair, independent]
+                local_usage = dict(usage, p=dict(usage["p"], revision=left["head"]))
+                with self.subTest(pair=pair):
+                    reconstructed = run("check_dossier", dict(case, current_head="b4", comments=entries,
+                                                              local_usage=local_usage), expect_unattributed=False)
+                    for data in [dict(case, entries=entries), reconstructed]:
+                        report = run("summarize_metrics", dict(data, local_usage=local_usage),
+                                     expect_unattributed=False)
+                        executions = report["execution_usage"]
+                        self.assertEqual((executions["total_tokens"], executions["token_coverage"]), (107, "2/2"))
+                        self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], corrections)
+
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
         case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))

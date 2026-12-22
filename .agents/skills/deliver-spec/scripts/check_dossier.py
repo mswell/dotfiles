@@ -9,7 +9,8 @@ import sys
 sys.dont_write_bytecode = True
 from codex_usage import import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
-from stage_usage import conflicting_ids, event_ids, is_dossier_comment, label, stage_usage, usage_lines
+from stage_usage import (conflicting_ids, event_ids, is_dossier_comment, label, mark_collisions,
+                         stage_usage, usage_lines)
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -406,8 +407,10 @@ def correction_attempt_is_ambiguous(snapshots, collisions):
     prs = set()
     for entry, _ in snapshots:
         resulting_head = entry.get("resulting_head")
+        if any(key in collisions for key in event_ids(entry)):
+            return True
         if entry["stage"] == "correction_outcome":
-            if entry.get("ambiguous_binding") or collisions.intersection(event_ids(entry)):
+            if entry.get("ambiguous_binding"):
                 return True
             if is_nonempty_str(entry.get("pr")):
                 prs.add(entry["pr"])
@@ -558,10 +561,14 @@ def check_dossier(case, codex_window=None):
                 entry["pr"] = expected_pr
             if "disposition" not in comment:
                 entry.pop("disposition")
+        aliases = event_ids({"duplicate_ids": comment.get("duplicate_ids")})
+        entry["duplicate_ids"].extend(aliases)
+        if comment.get("executed") is False:
+            entry["executed"] = False
         key = equivalence_key(entry)
         if key in seen_keys:
             deduplicated += 1
-            seen_keys[key]["duplicate_ids"].append(entry.get("id"))
+            seen_keys[key]["duplicate_ids"].extend([entry.get("id"), *aliases])
         else:
             seen_keys[key] = entry
             entries.append(entry)
@@ -579,7 +586,8 @@ def check_dossier(case, codex_window=None):
     merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
     # Preserve collisions for downstream readers without copying excluded comments.
     collisions = conflicting_ids(entries, comments, correction_replay_snapshot)
-    ambiguous_ids |= collisions
+    ambiguous_ids.update(collisions)
+    mark_collisions(entries, collisions)
     for snapshots in correction_attempts.values():
         if correction_attempt_is_ambiguous(snapshots, collisions):
             for entry, _ in snapshots:

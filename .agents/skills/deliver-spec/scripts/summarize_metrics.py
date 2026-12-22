@@ -14,7 +14,8 @@ from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correctio
                            correction_outcome_is_unbound,
                            correction_replay_snapshot, correction_revisions_conflict, equivalence_key)
 from codex_usage import import_window
-from stage_usage import conflicting_ids, event_ids, public_alias, execution_usage, stage_usage, usage_lines
+from stage_usage import (NON_EXECUTION_STAGES, conflicting_ids, event_ids, execution_usage,
+                         mark_collisions, public_alias, stage_usage, usage_lines)
 
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
@@ -589,16 +590,18 @@ def summarize_metrics(data, codex_window=None):
         if (reservation and usage_key in usage_events
                 and clean_entry.get("executed") is True and is_nonempty_str(clean_entry.get("resulting_head"))):
             usage_events[usage_key].update(executed=True, resulting_head=clean_entry["resulting_head"])
-        if not entry_id or entry_id not in seen_entry_ids or (reservation and usage_key in usage_events):
-            aliases = clean_entry.get("duplicate_ids")
-            aliases = list(aliases) if isinstance(aliases, list) else []
-            if usage_key in usage_events:
-                event = usage_events[usage_key]
-                if clean_entry.get("id") != event.get("id"):
-                    aliases.append(clean_entry.get("id"))
-                event["duplicate_ids"].extend(aliases)
-            else:
-                usage_events[usage_key] = dict(clean_entry, duplicate_ids=aliases)
+        aliases = clean_entry.get("duplicate_ids")
+        aliases = list(aliases) if isinstance(aliases, list) else []
+        if usage_key in usage_events:
+            event = usage_events[usage_key]
+            if clean_entry.get("id") != event.get("id"):
+                aliases.append(clean_entry.get("id"))
+            event["duplicate_ids"].extend(aliases)
+            if (clean_entry.get("stage") not in NON_EXECUTION_STAGES
+                    and clean_entry.get("executed") is not False and event.get("executed") is False):
+                event.pop("executed")
+        else:
+            usage_events[usage_key] = dict(clean_entry, duplicate_ids=aliases)
 
         if (entry_id and entry_id in seen_entry_ids) or semantic_key in seen_entry_semantics:
             dossier_duplicates_removed += 1
@@ -636,7 +639,8 @@ def summarize_metrics(data, codex_window=None):
             ambiguous_attempts.add(pair)
             for entry, _ in snapshots:
                 ambiguous_ids.update(event_ids(entry))
-    ambiguous_ids |= collisions
+    ambiguous_ids.update(collisions)
+    mark_collisions(usage_events.values(), collisions)
     for event in usage_events.values():
         if ambiguous_ids.intersection(event_ids(event)):
             event["ambiguous_binding"] = True
@@ -1037,6 +1041,14 @@ def summarize_metrics(data, codex_window=None):
         "regressions": all_regressions,
     }
 
+    authorized = data.get("authorized_scope")
+    scope_pr = data.get("pr") or (authorized.get("pr") if isinstance(authorized, dict) else None)
+    scope_ticket = data.get("ticket")
+    metered_events = [
+        entry for entry in usage_events.values()
+        if (scope_pr is None or entry.get("pr") in (None, scope_pr))
+        and (scope_ticket is None or entry.get("ticket") in (None, scope_ticket))
+    ]
     samples, status = import_window(codex_window, data, usage_events.values(), raw_entries)
     return {
         "spec": spec,
@@ -1066,8 +1078,8 @@ def summarize_metrics(data, codex_window=None):
         "delivery_outcome": delivery_outcome,
         "cost_per_accepted_spec": cohort_cost(data.get("local_cohort"), window),
         "finding_attribution": finding_attribution(finding_entries, data.get("local_findings"), all_regressions),
-        "execution_usage": execution_usage(usage_events.values(), samples, executed_pairs.values()),
-        "stage_usage": stage_usage(usage_events.values(), samples, data.get("ticket"), status),
+        "execution_usage": execution_usage(metered_events, samples, executed_pairs.values()),
+        "stage_usage": stage_usage(metered_events, samples, data.get("ticket"), status),
         "post_acceptance_effect": post_acceptance_effect,
     }
 
