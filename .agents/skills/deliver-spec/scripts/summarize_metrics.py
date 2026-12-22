@@ -1051,7 +1051,7 @@ def summarize_metrics(data, codex_window=None):
         if (scope_pr is None or entry.get("pr") in (None, scope_pr))
         and (scope_ticket is None or entry.get("ticket") in (None, scope_ticket))
     ]
-    samples, status = import_window(codex_window, data, usage_events.values(), raw_entries)
+    samples, status = import_window(codex_window, dict(data, pr=scope_pr), metered_events, raw_entries)
     return {
         "spec": spec,
         "mode": "read_only",

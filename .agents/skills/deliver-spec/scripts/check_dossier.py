@@ -606,10 +606,11 @@ def check_dossier(case, codex_window=None):
     current_count = len(entries) - historical_count
     legacy_count = sum(1 for entry in entries if entry["legacy"])
 
+    public_scope_pr = expected_pr if isinstance(expected_pr, str) and re.fullmatch(r"#?[0-9]+", expected_pr) else None
     result = {
         "spec": case["spec"],
         "ticket": case["ticket"],
-        "pr": case.get("pr") or next((entry["pr"] for entry in entries if "pr" in entry), None),
+        "pr": case.get("pr") or public_scope_pr or next((entry["pr"] for entry in entries if "pr" in entry), None),
         "target_base": case["target_base"],
         "current_head": current_head,
         "verifier_isolation_available": verifier_isolation_available,

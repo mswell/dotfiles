@@ -1294,6 +1294,22 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             totals = {(row["stage"], row["revision"], row["attempt"]): row["total_tokens"] for row in usage["rows"]}
             return bounds, totals, usage, metrics["execution_usage"]
 
+        # A PR inherited from authorized_scope survives reconstruction and binds the same
+        # observation whether the local bound explicitly repeats the PR or leaves it implicit.
+        scope_case = dict(case, pr=None)
+        foreign_check = dict(verification, id="foreign-verify", pr="#999")
+        scope_entries = [verification, foreign_check]
+        for pr_fields in ({}, {"pr": case["pr"]}):
+            stream = dict(ours, records=[token_count(0, 0, 0), token_count(7, 0, 0)],
+                          bounds=[dict(bound("verification", 0, 1), **pr_fields)])
+            dossier = run("check_dossier", dict(scope_case, comments=scope_entries), [stream])
+            for data in (dict(scope_case, entries=scope_entries), dossier):
+                metrics = run("summarize_metrics", data, [stream])
+                with self.subTest(explicit=bool(pr_fields), reconstructed=data is dossier):
+                    execution = metrics["execution_usage"]
+                    self.assertEqual((execution["total_tokens"], execution["token_coverage"]), (7, "1/1"))
+                    self.assertEqual(metrics["stage_usage"]["codex_import"]["bounds"][0]["status"], "imported")
+
         # Bounds recorded before the verification comment wait, then bind once it is confirmed.
         early, totals, _, _ = replay([ours, theirs], comments=[review])
         self.assertEqual(early, [("delivery_review", "b1", 0, "imported", "123"),
