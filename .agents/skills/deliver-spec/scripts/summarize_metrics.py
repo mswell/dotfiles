@@ -546,6 +546,9 @@ def summarize_metrics(data, codex_window=None):
             ticket_order.append(tid)
         ticket_map[tid] = clean_ticket
 
+    authorized = data.get("authorized_scope")
+    scope_pr = data.get("pr") or (authorized.get("pr") if isinstance(authorized, dict) else None)
+
     # Filter attributable entries and deduplicate across restarts
     ignored_unattributed = 0
     seen_entry_ids = set()
@@ -568,10 +571,12 @@ def summarize_metrics(data, codex_window=None):
         if clean_entry.get("stage") in CORRECTION_STAGES:
             bind_correction(raw_entry, clean_entry, data, correction_attempts)
         entry_id = as_clean_str(clean_entry.get("id"))
+        reservation = clean_entry.get("stage") == "correction_reservation"
+        entry_pr = clean_entry.get("pr") or (scope_pr if reservation else None)
         semantic_key = (
             spec,
             as_clean_str(clean_entry.get("ticket")),
-            as_clean_str(clean_entry.get("pr")),
+            as_clean_str(entry_pr),
             as_clean_str(clean_entry.get("revision") or clean_entry.get("head")),
             as_clean_str(clean_entry.get("stage")),
             json.dumps(clean_entry.get("attempt"), sort_keys=True),
@@ -581,7 +586,6 @@ def summarize_metrics(data, codex_window=None):
         )
 
         # Usage distinguishes separate evidence even when the legacy outcome is identical.
-        reservation = clean_entry.get("stage") == "correction_reservation"
         if reservation:
             # Verdict, disposition and failure class can change as the same attempt completes.
             semantic_key = semantic_key[:6]
@@ -629,7 +633,7 @@ def summarize_metrics(data, codex_window=None):
     reserved_pairs = {}
     executed_pairs = {}
     explicitly_interrupted_pairs = set()
-    collisions = conflicting_ids(usage_events.values(), raw_entries, correction_replay_snapshot)
+    collisions = conflicting_ids(usage_events.values(), raw_entries, correction_replay_snapshot, scope_pr)
     ambiguous_ids = {
         key for entry in finding_entries if entry.get("ambiguous_binding") for key in event_ids(entry)
     }
@@ -1041,8 +1045,6 @@ def summarize_metrics(data, codex_window=None):
         "regressions": all_regressions,
     }
 
-    authorized = data.get("authorized_scope")
-    scope_pr = data.get("pr") or (authorized.get("pr") if isinstance(authorized, dict) else None)
     scope_ticket = data.get("ticket")
     metered_events = [
         entry for entry in usage_events.values()

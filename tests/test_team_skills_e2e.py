@@ -1008,11 +1008,13 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                         if "counted_tokens" in executions:
                             self.assertEqual(executions["counted_tokens"], 7)
 
+        pending_without_pr = {key: value for key, value in reservation.items() if key != "pr"}
         for left, right, corrections in [
             (verification, dict(verification), 0),
             (verification, dict(foreign, id="foreign"), 0),
             (outcome, dict(outcome, id="alias"), 1),
             (reservation, dict(reservation, executed=True, resulting_head="b2", legacy=True), 1),
+            (pending_without_pr, dict(reservation, executed=True, resulting_head="b2", legacy=True), 1),
         ]:
             for pair in [(left, right), (right, left)]:
                 entries = [*pair, independent]

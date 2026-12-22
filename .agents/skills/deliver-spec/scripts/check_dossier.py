@@ -590,7 +590,7 @@ def check_dossier(case, codex_window=None):
 
     merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
     # Preserve collisions for downstream readers without copying excluded comments.
-    collisions = conflicting_ids(entries, comments, correction_replay_snapshot)
+    collisions = conflicting_ids(entries, comments, correction_replay_snapshot, expected_pr)
     ambiguous_ids.update(collisions)
     mark_collisions(entries, collisions)
     for snapshots in correction_attempts.values():

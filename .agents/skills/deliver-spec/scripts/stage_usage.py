@@ -41,7 +41,7 @@ def event_ids(entry):
     return [str(key) for key in events if type(key) in (str, int)]
 
 
-def conflicting_ids(entries, originals, normalize):
+def conflicting_ids(entries, originals, normalize, expected_pr):
     """IDs of events whose original snapshots disagree, across shared and merged IDs.
 
     Identical content under different IDs is one event, and reports merge equivalent
@@ -66,18 +66,19 @@ def conflicting_ids(entries, originals, normalize):
     for group in groups:
         claims = [snapshots[value] for kind, value in group if kind == "snapshot"]
         ids = frozenset(value for kind, value in group if kind == "id")
-        if any(item.get("conflicting_id") for item in claims) or incompatible_claims(claims):
+        if any(item.get("conflicting_id") for item in claims) or incompatible_claims(claims, expected_pr):
             conflicts.update(dict.fromkeys(ids, ids))
     return conflicts
 
 
-def incompatible_claims(claims):
+def incompatible_claims(claims, expected_pr):
     # Reservation snapshots can evolve in place, but only for the same
     # reservation. A pending reservation cannot share an ID with another stage.
     if all(item.get("stage") == "correction_reservation" for item in claims):
         bindings = {
-            json.dumps([item.get(key) for key in ("spec", "ticket", "pr", "author")]
-                       + [item.get("attempt", 0), item.get("revision") or item.get("head")], sort_keys=True)
+            json.dumps([item.get(key) for key in ("spec", "ticket", "author")]
+                       + [item.get("pr") or expected_pr, item.get("attempt", 0),
+                          item.get("revision") or item.get("head")], sort_keys=True)
             for item in claims
         }
         if len(bindings) <= 1:
