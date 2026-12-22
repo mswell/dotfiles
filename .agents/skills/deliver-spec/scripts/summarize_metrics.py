@@ -13,7 +13,7 @@ from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correctio
                            correction_execution, correction_head, correction_is_from_other_pr,
                            correction_outcome_is_unbound, correction_replay_snapshot,
                            correction_revisions_conflict, correction_usage_events, equivalence_key,
-                           merge_correction_outcome_ids)
+                           is_bound_correction_execution, merge_correction_outcome_ids)
 from codex_usage import import_window
 from stage_usage import (NON_EXECUTION_STAGES, conflicting_ids, event_ids, execution_usage,
                          mark_collisions, public_alias, stage_usage, usage_lines)
@@ -1082,7 +1082,8 @@ def summarize_metrics(data, codex_window=None):
         "cost_per_accepted_spec": cohort_cost(data.get("local_cohort"), window),
         "finding_attribution": finding_attribution(finding_entries, data.get("local_findings"), all_regressions),
         "execution_usage": execution_usage(metered_events, samples, executed_pairs.values()),
-        "stage_usage": stage_usage(metered_events, samples, data.get("ticket"), status),
+        "stage_usage": stage_usage(metered_events, samples, data.get("ticket"), status,
+                                   is_correction_parent=is_bound_correction_execution),
         "post_acceptance_effect": post_acceptance_effect,
     }
 

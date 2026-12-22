@@ -458,19 +458,23 @@ def merge_correction_outcome_ids(entry, replay):
             entry["duplicate_ids"].append(current)
 
 
+def is_bound_correction_execution(entry):
+    return (entry.get("stage") == "correction_outcome"
+            and not entry.get("ambiguous_binding")
+            and correction_execution(entry) is True
+            and is_revision_label(correction_head(entry))
+            and is_nonempty_str(entry.get("ticket")))
+
+
 def correction_usage_events(entries):
     """Coalesce bound outcomes of one execution after attempt and ID validation."""
     events = []
     groups = {}
     for entry in entries:
-        ticket = entry.get("ticket")
-        revision = correction_head(entry)
-        if (entry.get("stage") != "correction_outcome" or entry.get("ambiguous_binding")
-                or correction_execution(entry) is not True or not is_revision_label(revision)
-                or not is_nonempty_str(ticket)):
+        if not is_bound_correction_execution(entry):
             events.append(entry)
             continue
-        key = (ticket, entry.get("pr"), entry.get("attempt", 0), revision)
+        key = (entry["ticket"], entry.get("pr"), entry.get("attempt", 0), correction_head(entry))
         if key not in groups:
             groups[key] = (len(events), [])
             events.append(entry)
@@ -696,7 +700,8 @@ def check_dossier(case, codex_window=None):
         "merge_gate": merge_gate,
         "merge_gate_reason": merge_gate_reason,
         "entries": entries,
-        "stage_usage": stage_usage(metered_events, samples, case.get("ticket"), status),
+        "stage_usage": stage_usage(metered_events, samples, case.get("ticket"), status,
+                                   is_correction_parent=is_bound_correction_execution),
     }
     return result, []
 

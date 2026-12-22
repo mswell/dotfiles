@@ -1649,6 +1649,57 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                     self.assertIsNone(verification["total_tokens"])
                     self.assertEqual(verification["unknown"]["input_tokens"], "conflicting_samples")
 
+    def test_stage_usage_resolves_confirmed_correction_parent_aliases(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text(encoding="utf-8"))
+        child = dict(case["comments"][1], id="child", attempt=1, head="b2")
+        reservation = dict(id="reserved", author=child["author"], spec=case["spec"], ticket=case["ticket"],
+                           pr=case["pr"], stage="correction_reservation", attempt=1, head="b1", executed=False)
+        parent = dict(reservation, id="parent", stage="correction_outcome", head="b2", input_head="b1",
+                      resulting_head="b2", executed=True, disposition="success")
+        legacy = dict(parent, id="legacy-parent", legacy=True)
+        replay = dict(child, id="child-replay")
+        usage = {
+            "parent": dict(revision="b2", input_tokens=11, output_tokens=7),
+            "child": dict(revision="b2", input_tokens=5, output_tokens=3, parent_id="parent"),
+            "child-replay": dict(revision="b2", input_tokens=5, output_tokens=3, parent_id="legacy-parent"),
+        }
+
+        def run(script, data):
+            path = self.write_json("correction-alias.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        for variant, alias, samples in [
+            ("compatible", legacy, usage),
+            ("contradictory_outcome", dict(legacy, disposition="stale"), usage),
+            ("distinct_attempt", dict(legacy, attempt=2), usage),
+            ("distinct_counts", legacy, dict(usage, **{"child-replay": dict(usage["child-replay"], output_tokens=4)})),
+        ]:
+            for comments in ([reservation, alias, parent, child, replay],
+                             [replay, child, parent, alias, reservation]):
+                with self.subTest(variant=variant, order=[comment["id"] for comment in comments]):
+                    config = dict(case, current_head="b2", local_usage=samples)
+                    dossier = run("check_dossier", dict(config, comments=comments))
+                    reports = [run("summarize_metrics", data) for data in (
+                        dict(config, entries=comments), dict(dossier, local_usage=samples)
+                    )]
+                    for report in reports:
+                        tree = report["execution_usage"]
+                        if variant == "compatible":
+                            self.assertEqual((tree["total_tokens"], tree["token_coverage"]), (26, "2/2"))
+                            self.assertEqual(tree["stage_tokens"], {"verification": 8, "correction_outcome": 18})
+                        else:
+                            self.assertNotIn("verification", tree["stage_tokens"])
+                    for report in [dossier, *reports]:
+                        row, = [item for item in report["stage_usage"]["rows"] if item["stage"] == "verification"]
+                        if variant == "compatible":
+                            self.assertEqual(row["total_tokens"], 8)
+                        else:
+                            self.assertIsNone(row["total_tokens"])
+                            self.assertEqual(row["unknown"]["input_tokens"], "conflicting_samples")
+
     def test_execution_tree_separates_attributed_and_unattributed_usage(self):
         def entry(key, stage, ticket="#201", **extra):
             return dict(id=key, spec="#88", ticket=ticket, stage=stage, revision="b1", attempt=0, **extra)

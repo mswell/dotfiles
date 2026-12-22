@@ -154,14 +154,16 @@ def measurement(entry, samples, known_parents=None):
     return sample, reason
 
 
-def stage_usage(entries, samples, ticket=None, codex_status=None):
+def stage_usage(entries, samples, ticket=None, codex_status=None, *, is_correction_parent):
     samples = samples if isinstance(samples, dict) else {}
     entries = list(entries)
     ids, invalid = execution_ids(entries)
-    # Stage rows do not select which correction record represents the execution.
-    parents = {key: index for key, index in ids.items()
-               if index not in invalid and entries[index].get("stage") not in NON_EXECUTION_STAGES
-               and entries[index].get("executed") is not False and not entries[index].get("ambiguous_binding")}
+    # Only bound outcomes can supply correction aliases for a parent execution.
+    parent_indices = {index for index, entry in enumerate(entries)
+                      if index not in invalid and not entry.get("ambiguous_binding")
+                      and entry.get("executed") is not False
+                      and (entry.get("stage") not in NON_EXECUTION_STAGES or is_correction_parent(entry))}
+    parents = {key: index for key, index in ids.items() if index in parent_indices}
     rows = []
     for entry in collapse_collisions(entries):
         revision = entry.get("revision") or entry.get("head")
