@@ -10,7 +10,7 @@ sys.dont_write_bytecode = True
 from codex_usage import import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
 from stage_usage import (conflicting_ids, event_ids, is_dossier_comment, label, mark_collisions,
-                         stage_usage, usage_lines)
+                         public_alias, stage_usage, usage_lines)
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -298,6 +298,17 @@ def is_revision_label(value):
     )
 
 
+def shareable_input_revision(value):
+    if not isinstance(value, str):
+        return False
+    if value.startswith(("refs/heads/", "refs/tags/", "refs/remotes/")):
+        return all(re.fullmatch(r"[\w.-]+", part) and not part.startswith(".")
+                   and not part.lower().startswith(("sk-", "pk-", "sess-", "session-"))
+                   and not re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", part, re.I)
+                   for part in value.split("/")[2:])
+    return public_alias(value) or re.fullmatch(r"[a-fA-F0-9]{1,64}", value)
+
+
 def correction_head(comment):
     head = comment.get("head")
     if head is not None:
@@ -340,6 +351,10 @@ def normalize_other_stage(comment, loc, current_head, errors):
             entry["executed"] = comment["executed"]
         if is_revision_label(comment.get("resulting_head")):
             entry["resulting_head"] = comment["resulting_head"]
+        if shareable_input_revision(comment.get("input_head")):
+            entry["input_head"] = comment["input_head"]
+        elif is_nonempty_str(comment.get("input_head")) or comment.get("input_head_redacted") is True:
+            entry["input_head_redacted"] = True
     return entry
 
 
@@ -402,6 +417,11 @@ def correction_execution(entry):
 
 def correction_attempt_is_ambiguous(snapshots, collisions):
     input_heads = {head for _, head in snapshots if is_nonempty_str(head)}
+    # Checked entries already compared the redacted inputs before omitting their values.
+    # A newly supplied explicit input cannot be compared with a redaction.
+    if input_heads and any(entry.get("input_head_redacted") is True and not is_nonempty_str(head)
+                           for entry, head in snapshots):
+        return True
     resulting_heads = set()
     execution_facts = set()
     prs = set()
@@ -427,6 +447,45 @@ def correction_attempt_is_ambiguous(snapshots, collisions):
             or {True, False}.issubset(execution_facts))
 
 
+def merge_correction_outcome_ids(entry, replay):
+    """Choose a stable primary ID when folding exact outcome snapshots."""
+    current = entry.get("id")
+    candidate = replay.get("id")
+    if type(candidate) in (str, int) and (type(current) not in (str, int) or str(candidate) < str(current)):
+        entry["id"] = candidate
+        entry["duplicate_ids"] = [alias for alias in entry["duplicate_ids"] if str(alias) != str(candidate)]
+        if type(current) in (str, int):
+            entry["duplicate_ids"].append(current)
+
+
+def correction_usage_events(entries):
+    """Coalesce bound outcomes of one execution after attempt and ID validation."""
+    events = []
+    groups = {}
+    for entry in entries:
+        ticket = entry.get("ticket")
+        revision = correction_head(entry)
+        if (entry.get("stage") != "correction_outcome" or entry.get("ambiguous_binding")
+                or correction_execution(entry) is not True or not is_revision_label(revision)
+                or not is_nonempty_str(ticket)):
+            events.append(entry)
+            continue
+        key = (ticket, entry.get("pr"), entry.get("attempt", 0), revision)
+        if key not in groups:
+            groups[key] = (len(events), [])
+            events.append(entry)
+        groups[key][1].append(entry)
+
+    for index, snapshots in groups.values():
+        if len(snapshots) < 2:
+            continue
+        # Prefer the canonical record for the bound event and keep every alias for samples and children.
+        primary = min(snapshots, key=lambda entry: (entry.get("legacy") is True, str(entry.get("id"))))
+        aliases = {alias for entry in snapshots for alias in event_ids(entry)}
+        events[index] = dict(primary, duplicate_ids=sorted(aliases - set(event_ids({"id": primary.get("id")}))))
+    return events
+
+
 def equivalence_key(entry):
     return json.dumps(
         {
@@ -444,6 +503,8 @@ def equivalence_key(entry):
             "disposition": entry.get("disposition"),
             "correction": [entry.get("executed"), entry.get("resulting_head")]
             if entry.get("stage") in CORRECTION_STAGES else None,
+            "correction_input": [entry.get("input_head"), entry.get("input_head_redacted")]
+            if entry.get("stage") == "correction_outcome" else None,
             "evidence": entry.get("evidence"),
             "gaps": entry.get("gaps"),
             "limits": entry.get("limits"),
@@ -571,6 +632,12 @@ def check_dossier(case, codex_window=None):
             deduplicated += 1
             event = seen_keys[key]
             event["duplicate_ids"].extend([entry.get("id"), *aliases])
+            if stage == "correction_outcome":
+                merge_correction_outcome_ids(event, entry)
+            if stage == "correction_reservation":
+                for field in ("input_head", "input_head_redacted"):
+                    if field in entry:
+                        event.setdefault(field, entry[field])
             # A replay that may have run stays in coverage as an ambiguous execution.
             if stage in ("delivery_review", "verification") and entry.get("executed") is not False:
                 event.pop("executed", None)
@@ -601,7 +668,9 @@ def check_dossier(case, codex_window=None):
     for entry in entries:
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True
-    samples, status = import_window(codex_window, dossier_scope, entries, comments)
+    metered_events = correction_usage_events(entries)
+    originals = [correction_replay_snapshot(comment) for comment in comments]
+    samples, status = import_window(codex_window, dossier_scope, metered_events, originals)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count
     legacy_count = sum(1 for entry in entries if entry["legacy"])
@@ -627,7 +696,7 @@ def check_dossier(case, codex_window=None):
         "merge_gate": merge_gate,
         "merge_gate_reason": merge_gate_reason,
         "entries": entries,
-        "stage_usage": stage_usage(entries, samples, case.get("ticket"), status),
+        "stage_usage": stage_usage(metered_events, samples, case.get("ticket"), status),
     }
     return result, []
 

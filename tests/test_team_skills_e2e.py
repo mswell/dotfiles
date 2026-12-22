@@ -950,6 +950,96 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                             if "counted_tokens" in tree:
                                 self.assertEqual(tree["counted_tokens"], 123 if counted else 7)
 
+    def test_installed_correction_outcome_replay_shares_one_usage_binding(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text(encoding="utf-8"))
+        child = dict(case["comments"][1], id="child", attempt=1, head="b2")
+        parent = dict(id="parent", author=child["author"], spec=case["spec"], ticket=case["ticket"],
+                      pr=case["pr"], stage="correction_outcome", attempt=1, input_head="b1",
+                      head="b2", resulting_head="b2", disposition="success", executed=True)
+        legacy = {key: value for key, value in parent.items() if key not in ("input_head", "resulting_head")}
+        legacy.update(id="legacy-parent", legacy=True)
+        sample = dict(revision="b2", input_tokens=90, output_tokens=10)
+        counts = [dict(input_tokens=n, cached_input_tokens=0, output_tokens=n // 9) for n in (0, 90)]
+        records = [dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=value)))
+                   for value in counts]
+        bounds = [dict(spec=case["spec"], ticket=case["ticket"], pr=case["pr"],
+                       stage=parent["stage"], revision="b2", attempt=1, start=0, end=1)]
+        window = self.write_json("replay-window.json", dict(version=2, streams=[
+            dict(id="private-synthetic-replay", records=records, bounds=bounds)
+        ]))
+
+        def run(script, data, use_window):
+            path = self.write_json("replay-round.json", data)
+            options = ["--codex-window", str(window)] if use_window else []
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json", *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("private-synthetic-replay", result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        for scope in (case["pr"], None):
+            for outcomes, variant in [
+                ([parent], "canonical"),
+                ([legacy], "legacy"),
+                ([parent, legacy], "compatible"),
+                ([parent, dict(parent, id="z-parent"), legacy], "compatible"),
+                ([parent, dict(legacy, input_head="a0")], "input_conflict"),
+                ([parent, dict(legacy, resulting_head="c3")], "result_conflict"),
+                ([parent, dict(legacy, pr="#999")], "foreign_pr"),
+                ([parent, legacy], "sample_conflict"),
+                ([parent, dict(legacy, attempt=2)], "distinct_attempt"),
+            ]:
+                for ordered in (outcomes, outcomes[::-1]) if len(outcomes) > 1 else (outcomes,):
+                    target = legacy["id"] if ordered[0] == legacy or variant == "compatible" else parent["id"]
+                    signals = {event["id"]: sample for event in outcomes}
+                    if variant == "sample_conflict":
+                        signals[legacy["id"]] = dict(sample, input_tokens=91)
+                    for use_window in (False, True):
+                        if variant == "sample_conflict" and use_window:
+                            continue
+                        with self.subTest(variant=variant, scope=scope, use_window=use_window,
+                                          order=[event["id"] for event in ordered]):
+                            local = {"child": dict(revision="b2", input_tokens=16, output_tokens=0, parent_id=target)}
+                            if not use_window:
+                                local.update(signals)
+                            config = dict(case, current_head="b2", pr=scope, local_usage=local)
+                            dossier = run("check_dossier", dict(config, comments=[*ordered, child]), use_window)
+                            direct = dict(config, entries=[*ordered, child])
+                            reconstructed = dict(dossier, local_usage=local)
+                            for data in (direct, reconstructed):
+                                report = run("summarize_metrics", data, use_window)
+                                tree = report["execution_usage"]
+                                if variant in ("canonical", "legacy", "compatible", "foreign_pr"):
+                                    self.assertEqual((tree["total_tokens"], tree["token_coverage"]), (116, "2/2"))
+                                elif variant == "sample_conflict":
+                                    self.assertEqual((tree["total_tokens"], tree["executions"]), (None, 2))
+                                elif variant != "distinct_attempt":
+                                    self.assertEqual((tree["total_tokens"], tree["token_coverage"]), (None, "0/1"))
+                                self.assertEqual(report["stage_usage"], dossier["stage_usage"])
+                            usage = dossier["stage_usage"]
+                            rows = [row for row in usage["rows"] if row["stage"] == parent["stage"]]
+                            if variant == "distinct_attempt":
+                                self.assertEqual([row["attempt"] for row in rows], [event["attempt"] for event in ordered])
+                                self.assertEqual(sorted(row["total_tokens"] or 0 for row in rows),
+                                                 [0, 100] if use_window else [100, 100])
+                            elif variant in ("input_conflict", "result_conflict"):
+                                self.assertTrue(rows)
+                                self.assertTrue(all(row["total_tokens"] is None for row in rows))
+                            else:
+                                self.assertEqual([row["total_tokens"] for row in rows],
+                                                 [None] if variant == "sample_conflict" else [100])
+                            if variant == "sample_conflict":
+                                row, = rows
+                                self.assertEqual(row["unknown"]["input_tokens"], "conflicting_samples")
+                                child_row, = [row for row in usage["rows"] if row["stage"] == "verification"]
+                                self.assertEqual(child_row["total_tokens"], 16)
+                            if use_window:
+                                bound, = usage["codex_import"]["bounds"]
+                                expected = "ambiguous_binding" if variant in ("input_conflict", "result_conflict") else "imported"
+                                self.assertEqual(bound["status"], expected)
+                                if variant == "compatible":
+                                    self.assertEqual(bound["event"], parent["id"])
+
     def test_installed_execution_collision_preserves_independent_measurement(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
         case = json.loads(fixture.read_text(encoding="utf-8"))
