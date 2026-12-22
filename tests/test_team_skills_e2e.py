@@ -950,6 +950,95 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                             if "counted_tokens" in tree:
                                 self.assertEqual(tree["counted_tokens"], 123 if counted else 7)
 
+    def test_installed_execution_collision_preserves_independent_measurement(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text(encoding="utf-8"))
+        verification = dict(case["comments"][1], id="p", attempt=1, head="b2")
+        review = dict(case["comments"][0], id="p", attempt=1, head="b2")
+        outcome = dict(id="p", author=verification["author"], spec=case["spec"],
+                       ticket=case["ticket"], pr=case["pr"], stage="correction_outcome",
+                       attempt=1, input_head="b1", head="b2", resulting_head="b2",
+                       disposition="success", executed=True)
+        independent = dict(verification, id="i", head="b4")
+        usage = {
+            "p": dict(revision="b2", input_tokens=100, output_tokens=0,
+                      intervals_ms=[["active", 0, 100]], model="PrivateModel"),
+            "i": dict(revision="b4", input_tokens=7, output_tokens=0, intervals_ms=[["ci", 2, 9]]),
+        }
+
+        def run(script, data, expect_unattributed=True):
+            path = self.write_json("collision-round.json", data)
+            proc = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            if expect_unattributed:
+                self.assertNotIn("PrivateModel", proc.stdout)
+            self.assertFalse(proc.stderr)
+            return json.loads(proc.stdout)
+
+        reservation = dict(outcome, stage="correction_reservation", head="b1", disposition="reserved")
+        reservation.pop("executed")
+        reservation.pop("resulting_head")
+        foreign = dict(review, pr="#999")
+        for left, right in [(outcome, verification), (review, verification),
+                            (reservation, verification),
+                            (dict(verification, executed=False), verification),
+                            (dict(verification, id="no-run", executed=False), verification),
+                            (verification, foreign),
+                            (verification, dict(review, author="outside-round")),
+                            (outcome, dict(verification, id="alias", duplicate_ids=["p"]))]:
+            for pair in [(left, right), (right, left)]:
+                entries = [*pair, independent]
+                with self.subTest(pair=pair):
+                    reconstructed = run("check_dossier", dict(case, current_head="b4", comments=entries,
+                                                              local_usage=usage))
+                    self.assertEqual(reconstructed["stage_usage"]["coverage"]["total_tokens"], "1/2")
+                    for data in [dict(case, entries=entries), reconstructed]:
+                        report = run("summarize_metrics", dict(data, local_usage=usage))
+                        executions = report["execution_usage"]
+                        self.assertEqual((executions["total_tokens"], executions["token_coverage"],
+                                          executions["interval_coverage"], executions["activity_ms"]["ci"]),
+                                         (None, "1/2", "1/2", 7))
+                        self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 0)
+                        stage_report = report["stage_usage"]
+                        self.assertEqual(stage_report["coverage"]["total_tokens"], "1/2")
+                        disputed, measured = stage_report["rows"]
+                        self.assertIsNone(disputed["total_tokens"])
+                        self.assertEqual(disputed["unknown"]["input_tokens"], "ambiguous_binding")
+                        self.assertEqual(measured["total_tokens"], 7)
+                        if "counted_tokens" in executions:
+                            self.assertEqual(executions["counted_tokens"], 7)
+
+        pending_without_pr = {key: value for key, value in reservation.items() if key != "pr"}
+        for left, right, corrections in [
+            (verification, dict(verification), 0),
+            (verification, dict(foreign, id="foreign"), 0),
+            (outcome, dict(outcome, id="alias"), 1),
+            (reservation, dict(reservation, executed=True, resulting_head="b2", legacy=True), 1),
+            (pending_without_pr, dict(reservation, executed=True, resulting_head="b2", legacy=True), 1),
+        ]:
+            for pair in [(left, right), (right, left)]:
+                entries = [*pair, independent]
+                local_usage = dict(usage, p=dict(usage["p"], revision=left["head"]))
+                with self.subTest(pair=pair):
+                    reconstructed = run("check_dossier", dict(case, current_head="b4", comments=entries,
+                                                              local_usage=local_usage), expect_unattributed=False)
+                    for data in [dict(case, entries=entries), reconstructed]:
+                        report = run("summarize_metrics", dict(data, local_usage=local_usage),
+                                     expect_unattributed=False)
+                        executions = report["execution_usage"]
+                        self.assertEqual((executions["total_tokens"], executions["token_coverage"]), (107, "2/2"))
+                        self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], corrections)
+
+        fallback_scope = dict(case, pr=None)
+        entries = [verification, dict(foreign, id="foreign"), independent]
+        scoped_usage = dict(usage, foreign=dict(usage["p"], input_tokens=80))
+        reconstructed = run("check_dossier", dict(fallback_scope, current_head="b4", comments=entries,
+                                                  local_usage=scoped_usage), expect_unattributed=False)
+        self.assertEqual(reconstructed["counts"]["ignored_unattributed"], 1)
+        self.assertEqual(reconstructed["stage_usage"]["coverage"]["total_tokens"], "2/2")
+        report = run("summarize_metrics", dict(reconstructed, local_usage=scoped_usage), expect_unattributed=False)
+        self.assertEqual(report["execution_usage"]["total_tokens"], 107)
+
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
         case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))
@@ -1204,6 +1293,22 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                       for item in usage["codex_import"]["bounds"]]
             totals = {(row["stage"], row["revision"], row["attempt"]): row["total_tokens"] for row in usage["rows"]}
             return bounds, totals, usage, metrics["execution_usage"]
+
+        # A PR inherited from authorized_scope survives reconstruction and binds the same
+        # observation whether the local bound explicitly repeats the PR or leaves it implicit.
+        scope_case = dict(case, pr=None)
+        foreign_check = dict(verification, id="foreign-verify", pr="#999")
+        scope_entries = [verification, foreign_check]
+        for pr_fields in ({}, {"pr": case["pr"]}):
+            stream = dict(ours, records=[token_count(0, 0, 0), token_count(7, 0, 0)],
+                          bounds=[dict(bound("verification", 0, 1), **pr_fields)])
+            dossier = run("check_dossier", dict(scope_case, comments=scope_entries), [stream])
+            for data in (dict(scope_case, entries=scope_entries), dossier):
+                metrics = run("summarize_metrics", data, [stream])
+                with self.subTest(explicit=bool(pr_fields), reconstructed=data is dossier):
+                    execution = metrics["execution_usage"]
+                    self.assertEqual((execution["total_tokens"], execution["token_coverage"]), (7, "1/1"))
+                    self.assertEqual(metrics["stage_usage"]["codex_import"]["bounds"][0]["status"], "imported")
 
         # Bounds recorded before the verification comment wait, then bind once it is confirmed.
         early, totals, _, _ = replay([ours, theirs], comments=[review])
