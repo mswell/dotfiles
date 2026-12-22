@@ -9,7 +9,8 @@ import sys
 sys.dont_write_bytecode = True
 from codex_usage import import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
-from stage_usage import conflicting_ids, event_ids, is_dossier_comment, label, stage_usage, usage_lines
+from stage_usage import (conflicting_ids, event_ids, is_dossier_comment, label, mark_collisions,
+                         stage_usage, usage_lines)
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -406,8 +407,10 @@ def correction_attempt_is_ambiguous(snapshots, collisions):
     prs = set()
     for entry, _ in snapshots:
         resulting_head = entry.get("resulting_head")
+        if any(key in collisions for key in event_ids(entry)):
+            return True
         if entry["stage"] == "correction_outcome":
-            if entry.get("ambiguous_binding") or collisions.intersection(event_ids(entry)):
+            if entry.get("ambiguous_binding"):
                 return True
             if is_nonempty_str(entry.get("pr")):
                 prs.add(entry["pr"])
@@ -499,6 +502,7 @@ def check_dossier(case, codex_window=None):
 
     scope = validate_authorized_scope(case, errors)
     expected_pr = case.get("pr") or (scope.get("pr") if scope is not None else None)
+    dossier_scope = dict(case, pr=expected_pr)
     correction_scope = dict(case, pr=None)
     handoff_count = validate_handoffs(case, scope, errors)
 
@@ -522,7 +526,7 @@ def check_dossier(case, codex_window=None):
             continue
         stage = comment.get("stage")
         is_correction = stage in CORRECTION_STAGES
-        attribution_scope = correction_scope if is_correction else case
+        attribution_scope = correction_scope if is_correction else dossier_scope
         if (not is_dossier_comment(comment, attribution_scope, identities_set)
                 or (is_correction and correction_is_from_other_pr(comment, expected_pr))):
             ignored_unattributed += 1
@@ -558,10 +562,18 @@ def check_dossier(case, codex_window=None):
                 entry["pr"] = expected_pr
             if "disposition" not in comment:
                 entry.pop("disposition")
+        aliases = event_ids({"duplicate_ids": comment.get("duplicate_ids")})
+        entry["duplicate_ids"].extend(aliases)
+        if stage in ("delivery_review", "verification") and comment.get("executed") is False:
+            entry["executed"] = False
         key = equivalence_key(entry)
         if key in seen_keys:
             deduplicated += 1
-            seen_keys[key]["duplicate_ids"].append(entry.get("id"))
+            event = seen_keys[key]
+            event["duplicate_ids"].extend([entry.get("id"), *aliases])
+            # A replay that may have run stays in coverage as an ambiguous execution.
+            if stage in ("delivery_review", "verification") and entry.get("executed") is not False:
+                event.pop("executed", None)
         else:
             seen_keys[key] = entry
             entries.append(entry)
@@ -578,8 +590,9 @@ def check_dossier(case, codex_window=None):
 
     merge_gate, merge_gate_reason = evaluate_merge_gate(entries, current_head, verifier_isolation_available)
     # Preserve collisions for downstream readers without copying excluded comments.
-    collisions = conflicting_ids(entries, comments, correction_replay_snapshot)
-    ambiguous_ids |= collisions
+    collisions = conflicting_ids(entries, comments, correction_replay_snapshot, expected_pr)
+    ambiguous_ids.update(collisions)
+    mark_collisions(entries, collisions)
     for snapshots in correction_attempts.values():
         if correction_attempt_is_ambiguous(snapshots, collisions):
             for entry, _ in snapshots:
@@ -588,15 +601,16 @@ def check_dossier(case, codex_window=None):
     for entry in entries:
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True
-    samples, status = import_window(codex_window, case, entries, comments)
+    samples, status = import_window(codex_window, dossier_scope, entries, comments)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count
     legacy_count = sum(1 for entry in entries if entry["legacy"])
 
+    public_scope_pr = expected_pr if isinstance(expected_pr, str) and re.fullmatch(r"#?[0-9]+", expected_pr) else None
     result = {
         "spec": case["spec"],
         "ticket": case["ticket"],
-        "pr": case.get("pr") or next((entry["pr"] for entry in entries if "pr" in entry), None),
+        "pr": case.get("pr") or public_scope_pr or next((entry["pr"] for entry in entries if "pr" in entry), None),
         "target_base": case["target_base"],
         "current_head": current_head,
         "verifier_isolation_available": verifier_isolation_available,
