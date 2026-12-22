@@ -130,6 +130,12 @@ class DeliverSpecDossierTest(unittest.TestCase):
                 self.assertEqual(entries[0]["input_head"], name)
                 self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), (1, 2, 116, "2/2"))
 
+        shorthand = "release/next"
+        past_reservation = dict(reservation, input_head=shorthand)
+        past_outcome = dict(parent, input_head=shorthand)
+        checked = self.reconstructed_entries(dict(case, comments=[past_reservation, past_outcome, child]))
+        self.assertEqual(self.correction_metrics(case, checked, reconstructed=True), (1, 2, 116, "2/2"))
+
         input_omitted = {key: value for key, value in parent.items() if key != "input_head"}
         input_omitted.update(id="q", legacy=True)
         for name in ("release/next", "release/with]bracket", "session-fixture", "测试@例子.测试",

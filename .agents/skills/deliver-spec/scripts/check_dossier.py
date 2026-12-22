@@ -417,12 +417,10 @@ def correction_execution(entry):
 
 def correction_attempt_is_ambiguous(snapshots, collisions):
     input_heads = {head for _, head in snapshots if is_nonempty_str(head)}
-    redacted_inputs = {
-        tuple(event_ids(entry)) for entry, head in snapshots
-        if not is_nonempty_str(head) and entry.get("input_head_redacted") is True
-    }
-    # An omitted input makes no claim. A redaction means comparison with another explicit input is unavailable.
-    if redacted_inputs and (input_heads or len(redacted_inputs) > 1):
+    # Checked entries already compared the redacted inputs before omitting their values.
+    # A newly supplied explicit input cannot be compared with a redaction.
+    if input_heads and any(entry.get("input_head_redacted") is True and not is_nonempty_str(head)
+                           for entry, head in snapshots):
         return True
     resulting_heads = set()
     execution_facts = set()
