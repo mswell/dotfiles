@@ -299,13 +299,16 @@ def is_revision_label(value):
 
 
 def is_input_revision(value):
-    # Retain public Git refs as well as the compact revision labels in older checkpoints.
-    if not isinstance(value, str):
+    # Input refs can be qualified or use shorthand. Keep paths and private IDs out of the checkpoint.
+    if (not isinstance(value, str) or not value or value in ("@", ".") or value.endswith(".")
+            or ".." in value or "@{" in value or re.search(r"[\x00-\x20\x7f~^:?*\[\]\\]", value)):
         return False
-    if value.startswith(("refs/heads/", "refs/tags/", "refs/remotes/")):
-        parts = value.split("/")
-        return all(is_revision_label(part.replace("_", "-")) for part in parts[2:])
-    return is_revision_label(value)
+    if re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", value):
+        return False
+    return all(part and not part.startswith(".") and not part.endswith(".lock")
+               and not part.lower().startswith(("sk-", "pk-", "sess-", "session-"))
+               and not re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", part, re.IGNORECASE)
+               for part in value.split("/"))
 
 
 def correction_head(comment):

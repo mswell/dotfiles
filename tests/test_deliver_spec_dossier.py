@@ -123,17 +123,22 @@ class DeliverSpecDossierTest(unittest.TestCase):
         self.assertEqual(self.correction_metrics(case, [*entries, dict(parent, input_head="a0")],
                                                  reconstructed=True), (0, 1, None, "0/1"))
 
-        ref = dict(parent, input_head="refs/heads/release_candidate/next")
-        entries = self.reconstructed_entries(dict(case, comments=[ref, child]))
-        self.assertEqual(entries[0]["input_head"], ref["input_head"])
-        self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), (1, 2, 116, "2/2"))
+        for name in ("refs/heads/release_candidate/_next", "release/next", "release/versão"):
+            with self.subTest(ref=name):
+                ref = dict(parent, input_head=name)
+                entries = self.reconstructed_entries(dict(case, comments=[ref, child]))
+                self.assertEqual(entries[0]["input_head"], name)
+                self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), (1, 2, 116, "2/2"))
 
-        private = dict(parent, input_head="session-fixture")
-        entries = self.reconstructed_entries(dict(case, comments=[private, child]))
-        self.assertNotIn("session-fixture", json.dumps(entries))
-        expected = (0, 1, None, "0/1")
-        self.assertEqual(self.correction_metrics(case, [private, child]), expected)
-        self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), expected)
+        for name in ("session-fixture", "fixture@example.test", "/Users/fixture/notes",
+                     "11111111-2222-3333-4444-555555555555"):
+            with self.subTest(private=name):
+                private = dict(parent, input_head=name)
+                entries = self.reconstructed_entries(dict(case, comments=[private, child]))
+                self.assertNotIn(name, json.dumps(entries))
+                expected = (0, 1, None, "0/1")
+                self.assertEqual(self.correction_metrics(case, [private, child]), expected)
+                self.assertEqual(self.correction_metrics(case, entries, reconstructed=True), expected)
 
     def test_dossier_correction_nonexecution_does_not_credit_child(self):
         for change in ({"disposition": "blocked"}, {"executed": False},
