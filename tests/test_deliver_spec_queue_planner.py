@@ -88,6 +88,30 @@ class DeliverSpecQueuePlannerTest(unittest.TestCase):
             ],
         }
 
+    def test_empty_inventory_pauses_on_parent_even_with_journeys(self):
+        snap = self.base_healthy_snapshot()
+        snap["local_state"]["base_head"] = "a1"
+        snap["tickets"] = []
+        for journeys in ([], [{"id": "review", "criteria": ["open"]}]):
+            with self.subTest(journeys=journeys):
+                snap["transversal_acceptance"] = {"journeys": journeys}
+                result = self.run_planner(self.write_snapshot(snap))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                out = json.loads(result.stdout)
+                self.assertEqual(out["action"], "pause")
+                self.assertEqual(out["reason"], "empty_ticket_inventory")
+                self.assertEqual(out["pause_target"], "parent_spec")
+                self.assertEqual(out["acceptance_status"], "pending")
+                self.assertEqual(out["reflection_action"], "none")
+                self.assertTrue(out["unlock_condition"])
+
+    def test_one_confirmed_merge_can_complete_without_journeys(self):
+        snap = self.base_healthy_snapshot()
+        snap["tickets"] = snap["tickets"][:1]
+        result = self.run_planner(self.write_snapshot(snap))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["action"], "complete_spec")
+
     def test_resume_open_pr_dispatches_verify_without_redelivering(self):
         result = self.run_planner(FIXTURES / "resume-open-pr.json", as_json=True)
         self.assertEqual(result.returncode, 0, result.stderr)

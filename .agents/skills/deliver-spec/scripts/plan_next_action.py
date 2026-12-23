@@ -1121,6 +1121,15 @@ def plan_next_action(snapshot):
             pause_target="parent_spec",
         )
 
+    if not tickets:
+        return build_decision(
+            snapshot,
+            "pause",
+            "empty_ticket_inventory",
+            evidence=[f"No tickets were supplied for {snapshot['spec']}."],
+            unlock_condition="Confirm the ticket links on GitHub and rebuild the inventory with at least one ticket.",
+        )
+
     open_prs_by_ticket = {
         ticket["id"]: sorted(
             [pr for pr in ticket.get("linked_prs", []) if pr.get("state") == "open" and not pr.get("merged")],
