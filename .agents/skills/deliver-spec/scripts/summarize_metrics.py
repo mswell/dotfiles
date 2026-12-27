@@ -12,8 +12,8 @@ sys.dont_write_bytecode = True
 from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correction_attempt_is_ambiguous,
                            correction_execution, correction_head, correction_is_from_other_pr,
                            correction_outcome_is_unbound, correction_replay_snapshot,
-                           correction_revisions_conflict, correction_usage_events, equivalence_key,
-                           merge_correction_outcome_ids)
+                           correction_usage_events, equivalence_key, merge_correction_outcome_ids,
+                           reservation_is_unbound)
 from codex_usage import import_window
 from stage_usage import (NON_EXECUTION_STAGES, conflicting_ids, event_ids, execution_usage,
                          mark_collisions, public_alias, stage_usage, usage_lines)
@@ -496,8 +496,10 @@ def bind_correction(raw, entry, data, attempts):
         if effective_head is not None:
             entry["head"] = effective_head
         entry.setdefault("attempt", 0)
-    elif correction_revisions_conflict(raw, correction_head(raw)):
+    elif reservation_is_unbound(raw, expected_pr):
+        entry["executed"] = None
         entry["ambiguous_binding"] = True
+        return
     if correction_execution(raw) is False:
         entry["executed"] = False
     if type(attempt) is int:
@@ -559,10 +561,12 @@ def summarize_metrics(data, codex_window=None):
     usage_events = {}
     unique_entries = []
     dossier_duplicates_removed = 0
+    originals = []
 
     for raw_entry in raw_entries:
         if not isinstance(raw_entry, dict):
             raise ValueError("Each item in 'entries' must be an object")
+        originals.append(correction_replay_snapshot(raw_entry))
         if not is_attributable(raw_entry, spec, identities_set):
             ignored_unattributed += 1
             continue
@@ -573,6 +577,9 @@ def summarize_metrics(data, codex_window=None):
             bind_correction(raw_entry, clean_entry, data, correction_attempts)
         entry_id = as_clean_str(clean_entry.get("id"))
         reservation = clean_entry.get("stage") == "correction_reservation"
+        unbound_reservation = reservation and clean_entry.get("executed", False) is None
+        if unbound_reservation:
+            originals[-1] = dict(originals[-1], executed=None)
         entry_pr = clean_entry.get("pr") or (scope_pr if reservation else None)
         semantic_key = (
             spec,
@@ -590,6 +597,8 @@ def summarize_metrics(data, codex_window=None):
         if reservation:
             # Verdict, disposition and failure class can change as the same attempt completes.
             semantic_key = semantic_key[:6]
+            if unbound_reservation:
+                semantic_key += (tuple(event_ids(clean_entry)),)
         usage_key = (semantic_key, None if reservation else equivalence_key(clean_entry))
         # A resumed reservation can supply proof of execution after the first snapshot.
         if (reservation and usage_key in usage_events
@@ -1051,7 +1060,6 @@ def summarize_metrics(data, codex_window=None):
         "regressions": all_regressions,
     }
 
-    originals = [correction_replay_snapshot(entry) for entry in raw_entries]
     samples, status = import_window(codex_window, dict(data, pr=scope_pr), metered_events, originals)
     return {
         "spec": spec,

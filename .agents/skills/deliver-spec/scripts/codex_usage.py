@@ -181,6 +181,9 @@ def bind_bounds(window, data, entries, originals, samples):
 
         def claims(item, window=window):
             return (isinstance(item, dict) and item.get("spec", data["spec"]) == window["spec"]
+                    # Validation leaves rejected reservations with explicitly unknown execution.
+                    and not (item.get("stage") == "correction_reservation"
+                             and item.get("executed", False) is None)
                     and item.get("ticket", data.get("ticket")) == window["ticket"]
                     and item.get("stage") == window["stage"]
                     and (item.get("revision") or item.get("head")) == window["revision"]

@@ -364,6 +364,21 @@ def correction_revisions_conflict(comment, head):
             or (resulting_head is not None and not is_revision_label(resulting_head)))
 
 
+def reservation_is_unbound(comment, expected_pr):
+    pr = comment.get("pr")
+    head = correction_head(comment)
+    attempt = comment.get("attempt", 0)
+    return (correction_revisions_conflict(comment, head)
+            or (expected_pr is not None and not is_nonempty_str(expected_pr))
+            or (pr is not None and not is_nonempty_str(pr))
+            or (head is not None and not is_revision_label(head))
+            or type(attempt) is not int or not 0 <= attempt <= MAX_CORRECTION_ATTEMPTS
+            or comment.get("disposition") not in (None, "reserved", "success", "interrupted", "stale", "blocked")
+            or ("input_head" in comment and not is_nonempty_str(comment["input_head"]))
+            or ("legacy" in comment and type(comment["legacy"]) is not bool)
+            or ("executed" in comment and type(comment["executed"]) is not bool))
+
+
 def correction_replay_snapshot(comment):
     if comment.get("stage") != "correction_outcome":
         return comment
@@ -579,6 +594,7 @@ def check_dossier(case, codex_window=None):
     ignored_unattributed = 0
     ambiguous_ids = set()
     correction_attempts = {}
+    originals = []
 
     for index, comment in enumerate(comments):
         loc = f"comments[{index}]"
@@ -586,6 +602,7 @@ def check_dossier(case, codex_window=None):
             errors.append(f"{loc}: expected object")
             continue
         stage = comment.get("stage")
+        originals.append(correction_replay_snapshot(comment))
         is_correction = stage in CORRECTION_STAGES
         attribution_scope = correction_scope if is_correction else dossier_scope
         if (not is_dossier_comment(comment, attribution_scope, identities_set)
@@ -598,6 +615,7 @@ def check_dossier(case, codex_window=None):
         attempt = comment.get("attempt", 0)
         if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 0:
             errors.append(f"{loc}.attempt: expected non-negative integer")
+        unbound_reservation = stage == "correction_reservation" and reservation_is_unbound(comment, expected_pr)
         if stage == "delivery_review":
             entry = normalize_delivery_review(comment, loc, current_head, errors)
         elif stage == "verification":
@@ -605,7 +623,11 @@ def check_dossier(case, codex_window=None):
         else:
             entry = normalize_other_stage(comment, loc, current_head, errors)
 
-        if stage in CORRECTION_STAGES and type(attempt) is int:
+        # Explicitly unknown execution preserves the rejection through reconstruction.
+        if unbound_reservation:
+            entry["executed"] = None
+            originals[-1] = dict(originals[-1], executed=None)
+        if is_correction and not unbound_reservation and type(attempt) is int:
             pr = comment.get("pr")
             if not is_nonempty_str(pr):
                 pr = expected_pr
@@ -613,9 +635,8 @@ def check_dossier(case, codex_window=None):
                 correction_attempts.setdefault((pr, attempt), []).append((entry, comment.get("input_head")))
 
         unbound_outcome = stage == "correction_outcome" and correction_outcome_is_unbound(comment, expected_pr)
-        revision_conflict = (correction_revisions_conflict(comment, entry["head"]) if stage in CORRECTION_STAGES
-                             else comment.get("revision", entry["head"]) != entry["head"])
-        if unbound_outcome or comment.get("ambiguous_binding") or revision_conflict:
+        revision_conflict = not is_correction and comment.get("revision", entry["head"]) != entry["head"]
+        if unbound_outcome or unbound_reservation or comment.get("ambiguous_binding") or revision_conflict:
             entry["ambiguous_binding"] = True
             ambiguous_ids.update(event_ids(comment))
         if stage == "correction_outcome":
@@ -628,6 +649,8 @@ def check_dossier(case, codex_window=None):
         if stage in ("delivery_review", "verification") and comment.get("executed") is False:
             entry["executed"] = False
         key = equivalence_key(entry)
+        if unbound_reservation:
+            key = (key, tuple(event_ids(entry)))
         if key in seen_keys:
             deduplicated += 1
             event = seen_keys[key]
@@ -669,7 +692,6 @@ def check_dossier(case, codex_window=None):
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True
     metered_events = correction_usage_events(entries)
-    originals = [correction_replay_snapshot(comment) for comment in comments]
     samples, status = import_window(codex_window, dossier_scope, metered_events, originals)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count
