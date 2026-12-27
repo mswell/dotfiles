@@ -495,7 +495,9 @@ def bind_correction(raw, entry, data, attempts):
         elif correction_outcome_is_unbound(raw, expected_pr):
             entry["ambiguous_binding"] = True
     elif reservation_is_unbound(raw, expected_pr):
+        entry["executed"] = None
         entry["ambiguous_binding"] = True
+        return
     effective_head = correction_head(entry)
     if effective_head is not None:
         entry["head"] = effective_head
@@ -560,10 +562,12 @@ def summarize_metrics(data, codex_window=None):
     usage_events = {}
     unique_entries = []
     dossier_duplicates_removed = 0
+    originals = []
 
     for raw_entry in raw_entries:
         if not isinstance(raw_entry, dict):
             raise ValueError("Each item in 'entries' must be an object")
+        originals.append(correction_replay_snapshot(raw_entry))
         if not is_attributable(raw_entry, spec, identities_set):
             ignored_unattributed += 1
             continue
@@ -574,6 +578,9 @@ def summarize_metrics(data, codex_window=None):
             bind_correction(raw_entry, clean_entry, data, correction_attempts)
         entry_id = as_clean_str(clean_entry.get("id"))
         reservation = clean_entry.get("stage") == "correction_reservation"
+        unbound_reservation = reservation and clean_entry.get("executed", False) is None
+        if unbound_reservation:
+            originals[-1] = dict(originals[-1], executed=None)
         entry_pr = clean_entry.get("pr") or (scope_pr if reservation else None)
         semantic_key = (
             spec,
@@ -591,6 +598,8 @@ def summarize_metrics(data, codex_window=None):
         if reservation:
             # Verdict, disposition and failure class can change as the same attempt completes.
             semantic_key = semantic_key[:6]
+            if unbound_reservation:
+                semantic_key += (tuple(event_ids(clean_entry)),)
         usage_key = (semantic_key, None if reservation else equivalence_key(clean_entry))
         # A resumed reservation can supply proof of execution after the first snapshot.
         if (reservation and usage_key in usage_events
@@ -1033,7 +1042,6 @@ def summarize_metrics(data, codex_window=None):
         "regressions": all_regressions,
     }
 
-    originals = [correction_replay_snapshot(entry) for entry in raw_entries]
     samples, status = import_window(codex_window, dict(data, pr=scope_pr), metered_events, originals)
     return {
         "spec": spec,

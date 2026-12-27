@@ -1040,6 +1040,121 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                                 if variant == "compatible":
                                     self.assertEqual(bound["event"], parent["id"])
 
+    def test_installed_malformed_reservation_cannot_claim_independent_execution(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text(encoding="utf-8"))
+        child = dict(case["comments"][1], id="child", attempt=1, head="b2")
+        context = {key: child[key] for key in ("author", "spec", "ticket", "pr")}
+        valid = dict(context, id="r-b", stage="correction_reservation", attempt=1, head="b2",
+                     executed=True, resulting_head="b2", legacy=True)
+        invalid = dict(valid, id="r-a", revision="b3")
+        local_usage = {
+            "r-b": dict(revision="b2", input_tokens=17, output_tokens=1),
+            "child": dict(revision="b2", input_tokens=7, output_tokens=1, parent_id="r-b"),
+        }
+
+        def run(script, data, *options):
+            path = self.write_json("malformed-reservation.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json", *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        bound = (26, "2/2", 2, 1)
+        unbound = (None, "0/1", 1, 0)
+        scenarios = [
+            ("valid alone", [valid], bound),
+            ("inconsistent alone", [invalid], unbound),
+            ("inconsistent and independent", [invalid, valid], bound),
+            ("inconsistent same ID", [dict(invalid, id="r-b"), valid], unbound),
+            ("inconsistent explicit alias", [dict(invalid, duplicate_ids=["r-b"]), valid], unbound),
+            ("earlier ambiguity", [dict(valid, id="r-a", ambiguous_binding=True), valid], unbound),
+            ("different valid results", [dict(valid, id="r-a", resulting_head="b3"), valid], unbound),
+            ("valid result with asserted lack of binding",
+             [dict(valid, id="r-a", resulting_head="b3", ambiguous_binding=True, unbound_reservation=True),
+              valid], unbound),
+            ("different valid inputs", [dict(valid, id="r-a", input_head="a0"),
+                                        dict(valid, input_head="b0")], unbound),
+            ("foreign same ID", [dict(invalid, id="r-b", pr="#999"), valid], unbound),
+            ("foreign distinct ID", [dict(invalid, pr="#999"), valid], bound),
+        ]
+        malformed_fields = (
+            {"revision": "b3"}, {"revision": None}, {"head": []}, {"resulting_head": []},
+            {"executed": 1}, {"executed": "true"}, {"legacy": "true"},
+            {"input_head": []}, {"input_head": ""}, {"pr": []}, {"pr": "   "},
+            {"disposition": True}, {"attempt": 3},
+        )
+        for legacy in (False, True):
+            proven = dict(valid, legacy=legacy)
+            pending = {key: value for key, value in proven.items() if key not in ("executed", "resulting_head")}
+            for snapshot in (proven, pending):
+                for updates in malformed_fields:
+                    probe = dict(snapshot, **updates)
+                    probe["id"] = "r-a"
+                    shape = "proven" if snapshot is proven else "pending"
+                    scenarios.append((f"legacy={legacy}, {shape}, {updates}", [probe, proven], bound))
+
+        for label, parents, expected in scenarios:
+            for index, ordered in enumerate((parents, parents[::-1]) if len(parents) > 1 else (parents,)):
+                events = [*ordered, child]
+                dossier = run("check_dossier", dict(case, current_head="b2", comments=events))
+                for mode, data in [("direct", dict(case, entries=events)), ("reconstructed", dossier)]:
+                    with self.subTest(label=label, reverse=index == 1, mode=mode):
+                        report = run("summarize_metrics", dict(data, local_usage=local_usage))
+                        usage = report["execution_usage"]
+                        corrections = report["delivery_outcome"]["executed_corrections"]["numerator"]
+                        self.assertEqual((usage["total_tokens"], usage["token_coverage"],
+                                          usage["executions"], corrections), expected)
+
+        counts = [dict(input_tokens=amount, cached_input_tokens=0, output_tokens=amount // 17)
+                  for amount in (0, 17)]
+        records = [dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=value)))
+                   for value in counts]
+        bounds = [dict(spec=case["spec"], ticket=case["ticket"], pr=case["pr"],
+                       stage=valid["stage"], revision="b2", attempt=1, start=0, end=1)]
+        window = self.write_json("reservation-window.json", dict(version=2, streams=[
+            dict(id="private-synthetic-reservation", records=records, bounds=bounds)
+        ]))
+        window_usage = {"child": local_usage["child"]}
+        for probe, expected in [
+            (invalid, bound),
+            (dict(valid, id="r-a", executed="true"), bound),
+            (dict(invalid, id="r-b"), unbound),
+            (dict(valid, id="r-a", ambiguous_binding=True), unbound),
+            (dict(valid, id="r-a", resulting_head="b3"), unbound),
+            (dict(valid, id="r-a", resulting_head="b3",
+                  ambiguous_binding=True, unbound_reservation=True), unbound),
+        ]:
+            for index, parents in enumerate(([probe, valid], [valid, probe])):
+                events = [*parents, child]
+                dossier = run("check_dossier", dict(case, current_head="b2", comments=events,
+                                                    local_usage=window_usage), "--codex-window", str(window))
+                for mode, data in [("direct", dict(case, entries=events)), ("reconstructed", dossier)]:
+                    with self.subTest(probe=probe, reverse=index == 1, mode=mode):
+                        report = run("summarize_metrics", dict(data, local_usage=window_usage),
+                                     "--codex-window", str(window))
+                        usage = report["execution_usage"]
+                        corrections = report["delivery_outcome"]["executed_corrections"]["numerator"]
+                        self.assertEqual((usage["total_tokens"], usage["token_coverage"],
+                                          usage["executions"], corrections), expected)
+                        for output in (dossier, report):
+                            imported, = output["stage_usage"]["codex_import"]["bounds"]
+                            if expected == bound:
+                                self.assertEqual((imported["status"], imported.get("event")), ("imported", "r-b"))
+                            else:
+                                self.assertNotIn("event", imported)
+
+        bad_sample = {"r-a": dict(revision="b3", input_tokens=17, output_tokens=1)}
+        dossier = run("check_dossier", dict(case, current_head="b2", comments=[invalid],
+                                            local_usage=bad_sample))
+        for mode, data in [("dossier", dossier),
+                           ("direct", run("summarize_metrics", dict(case, entries=[invalid],
+                                                                   local_usage=bad_sample))),
+                           ("reconstructed", run("summarize_metrics", dict(dossier, local_usage=bad_sample)))]:
+            with self.subTest(mode=mode):
+                row, = data["stage_usage"]["rows"]
+                self.assertIsNone(row["total_tokens"])
+                self.assertEqual(row["unknown"]["input_tokens"], "ambiguous_binding")
+
     def test_installed_execution_collision_preserves_independent_measurement(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
         case = json.loads(fixture.read_text(encoding="utf-8"))
