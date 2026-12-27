@@ -12,8 +12,8 @@ sys.dont_write_bytecode = True
 from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correction_attempt_is_ambiguous,
                            correction_execution, correction_head, correction_is_from_other_pr,
                            correction_outcome_is_unbound, correction_replay_snapshot,
-                           correction_revisions_conflict, correction_usage_events, equivalence_key,
-                           merge_correction_outcome_ids)
+                           correction_usage_events, equivalence_key, merge_correction_outcome_ids,
+                           reservation_is_unbound)
 from codex_usage import import_window
 from stage_usage import (NON_EXECUTION_STAGES, conflicting_ids, event_ids, execution_usage,
                          mark_collisions, public_alias, stage_usage, usage_lines)
@@ -496,8 +496,9 @@ def bind_correction(raw, entry, data, attempts):
         if effective_head is not None:
             entry["head"] = effective_head
         entry.setdefault("attempt", 0)
-    elif correction_revisions_conflict(raw, correction_head(raw)):
+    elif reservation_is_unbound(raw, expected_pr):
         entry["ambiguous_binding"] = True
+        return
     if correction_execution(raw) is False:
         entry["executed"] = False
     if type(attempt) is int:
@@ -590,6 +591,8 @@ def summarize_metrics(data, codex_window=None):
         if reservation:
             # Verdict, disposition and failure class can change as the same attempt completes.
             semantic_key = semantic_key[:6]
+            if clean_entry.get("ambiguous_binding"):
+                semantic_key += (tuple(event_ids(clean_entry)),)
         usage_key = (semantic_key, None if reservation else equivalence_key(clean_entry))
         # A resumed reservation can supply proof of execution after the first snapshot.
         if (reservation and usage_key in usage_events
