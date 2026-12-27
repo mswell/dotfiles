@@ -497,6 +497,7 @@ def bind_correction(raw, entry, data, attempts):
             entry["head"] = effective_head
         entry.setdefault("attempt", 0)
     elif reservation_is_unbound(raw, expected_pr):
+        entry["unbound_reservation"] = True
         entry["ambiguous_binding"] = True
         return
     if correction_execution(raw) is False:
@@ -560,10 +561,12 @@ def summarize_metrics(data, codex_window=None):
     usage_events = {}
     unique_entries = []
     dossier_duplicates_removed = 0
+    originals = []
 
     for raw_entry in raw_entries:
         if not isinstance(raw_entry, dict):
             raise ValueError("Each item in 'entries' must be an object")
+        originals.append(correction_replay_snapshot(raw_entry))
         if not is_attributable(raw_entry, spec, identities_set):
             ignored_unattributed += 1
             continue
@@ -572,6 +575,8 @@ def summarize_metrics(data, codex_window=None):
         finding_entries.append(clean_entry)
         if clean_entry.get("stage") in CORRECTION_STAGES:
             bind_correction(raw_entry, clean_entry, data, correction_attempts)
+            if clean_entry.get("unbound_reservation") is True:
+                originals[-1] = dict(originals[-1], unbound_reservation=True)
         entry_id = as_clean_str(clean_entry.get("id"))
         reservation = clean_entry.get("stage") == "correction_reservation"
         entry_pr = clean_entry.get("pr") or (scope_pr if reservation else None)
@@ -1054,7 +1059,6 @@ def summarize_metrics(data, codex_window=None):
         "regressions": all_regressions,
     }
 
-    originals = [correction_replay_snapshot(entry) for entry in raw_entries]
     samples, status = import_window(codex_window, dict(data, pr=scope_pr), metered_events, originals)
     return {
         "spec": spec,

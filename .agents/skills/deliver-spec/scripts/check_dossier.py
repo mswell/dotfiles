@@ -595,6 +595,7 @@ def check_dossier(case, codex_window=None):
     ignored_unattributed = 0
     ambiguous_ids = set()
     correction_attempts = {}
+    originals = []
 
     for index, comment in enumerate(comments):
         loc = f"comments[{index}]"
@@ -602,6 +603,7 @@ def check_dossier(case, codex_window=None):
             errors.append(f"{loc}: expected object")
             continue
         stage = comment.get("stage")
+        originals.append(correction_replay_snapshot(comment))
         is_correction = stage in CORRECTION_STAGES
         attribution_scope = correction_scope if is_correction else dossier_scope
         if (not is_dossier_comment(comment, attribution_scope, identities_set)
@@ -625,6 +627,7 @@ def check_dossier(case, codex_window=None):
         # Retain the validation result after normalizing away raw revision and type differences.
         if unbound_reservation:
             entry["unbound_reservation"] = True
+            originals[-1] = dict(originals[-1], unbound_reservation=True)
         if is_correction and not unbound_reservation and type(attempt) is int:
             pr = comment.get("pr")
             if not is_nonempty_str(pr):
@@ -690,7 +693,6 @@ def check_dossier(case, codex_window=None):
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True
     metered_events = correction_usage_events(entries)
-    originals = [correction_replay_snapshot(comment) for comment in comments]
     samples, status = import_window(codex_window, dossier_scope, metered_events, originals)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count

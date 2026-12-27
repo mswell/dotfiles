@@ -181,6 +181,9 @@ def bind_bounds(window, data, entries, originals, samples):
 
         def claims(item, window=window):
             return (isinstance(item, dict) and item.get("spec", data["spec"]) == window["spec"]
+                    # A structurally unbound reservation cannot claim this stage bound.
+                    and not (item.get("stage") == "correction_reservation"
+                             and item.get("unbound_reservation") is True)
                     and item.get("ticket", data.get("ticket")) == window["ticket"]
                     and item.get("stage") == window["stage"]
                     and (item.get("revision") or item.get("head")) == window["revision"]

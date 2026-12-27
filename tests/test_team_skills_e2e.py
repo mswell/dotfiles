@@ -1053,9 +1053,9 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             "child": dict(revision="b2", input_tokens=7, output_tokens=1, parent_id="r-b"),
         }
 
-        def run(script, data):
+        def run(script, data, *options):
             path = self.write_json("malformed-reservation.json", data)
-            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json", *options)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
@@ -1100,6 +1100,41 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                         corrections = report["delivery_outcome"]["executed_corrections"]["numerator"]
                         self.assertEqual((usage["total_tokens"], usage["token_coverage"],
                                           usage["executions"], corrections), expected)
+
+        counts = [dict(input_tokens=amount, cached_input_tokens=0, output_tokens=amount // 17)
+                  for amount in (0, 17)]
+        records = [dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=value)))
+                   for value in counts]
+        bounds = [dict(spec=case["spec"], ticket=case["ticket"], pr=case["pr"],
+                       stage=valid["stage"], revision="b2", attempt=1, start=0, end=1)]
+        window = self.write_json("reservation-window.json", dict(version=2, streams=[
+            dict(id="private-synthetic-reservation", records=records, bounds=bounds)
+        ]))
+        window_usage = {"child": local_usage["child"]}
+        for probe, expected in [
+            (invalid, bound),
+            (dict(valid, id="r-a", executed="true"), bound),
+            (dict(invalid, id="r-b"), unbound),
+            (dict(valid, id="r-a", resulting_head="b3"), unbound),
+        ]:
+            for index, parents in enumerate(([probe, valid], [valid, probe])):
+                events = [*parents, child]
+                dossier = run("check_dossier", dict(case, current_head="b2", comments=events,
+                                                    local_usage=window_usage), "--codex-window", str(window))
+                for mode, data in [("direct", dict(case, entries=events)), ("reconstructed", dossier)]:
+                    with self.subTest(probe=probe, reverse=index == 1, mode=mode):
+                        report = run("summarize_metrics", dict(data, local_usage=window_usage),
+                                     "--codex-window", str(window))
+                        usage = report["execution_usage"]
+                        corrections = report["delivery_outcome"]["executed_corrections"]["numerator"]
+                        self.assertEqual((usage["total_tokens"], usage["token_coverage"],
+                                          usage["executions"], corrections), expected)
+                        for output in (dossier, report):
+                            imported, = output["stage_usage"]["codex_import"]["bounds"]
+                            if expected == bound:
+                                self.assertEqual((imported["status"], imported.get("event")), ("imported", "r-b"))
+                            else:
+                                self.assertNotIn("event", imported)
 
         bad_sample = {"r-a": dict(revision="b3", input_tokens=17, output_tokens=1)}
         dossier = run("check_dossier", dict(case, current_head="b2", comments=[invalid],
