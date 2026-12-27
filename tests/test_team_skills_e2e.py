@@ -1069,6 +1069,9 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             ("inconsistent explicit alias", [dict(invalid, duplicate_ids=["r-b"]), valid], unbound),
             ("earlier ambiguity", [dict(valid, id="r-a", ambiguous_binding=True), valid], unbound),
             ("different valid results", [dict(valid, id="r-a", resulting_head="b3"), valid], unbound),
+            ("valid result with asserted lack of binding",
+             [dict(valid, id="r-a", resulting_head="b3", ambiguous_binding=True, unbound_reservation=True),
+              valid], unbound),
             ("different valid inputs", [dict(valid, id="r-a", input_head="a0"),
                                         dict(valid, input_head="b0")], unbound),
             ("foreign same ID", [dict(invalid, id="r-b", pr="#999"), valid], unbound),
@@ -1118,6 +1121,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             (dict(invalid, id="r-b"), unbound),
             (dict(valid, id="r-a", ambiguous_binding=True), unbound),
             (dict(valid, id="r-a", resulting_head="b3"), unbound),
+            (dict(valid, id="r-a", resulting_head="b3",
+                  ambiguous_binding=True, unbound_reservation=True), unbound),
         ]:
             for index, parents in enumerate(([probe, valid], [valid, probe])):
                 events = [*parents, child]

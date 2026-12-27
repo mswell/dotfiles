@@ -497,7 +497,7 @@ def bind_correction(raw, entry, data, attempts):
             entry["head"] = effective_head
         entry.setdefault("attempt", 0)
     elif reservation_is_unbound(raw, expected_pr):
-        entry["unbound_reservation"] = True
+        entry["executed"] = None
         entry["ambiguous_binding"] = True
         return
     if correction_execution(raw) is False:
@@ -575,10 +575,11 @@ def summarize_metrics(data, codex_window=None):
         finding_entries.append(clean_entry)
         if clean_entry.get("stage") in CORRECTION_STAGES:
             bind_correction(raw_entry, clean_entry, data, correction_attempts)
-            if clean_entry.get("unbound_reservation") is True:
-                originals[-1] = dict(originals[-1], unbound_reservation=True)
         entry_id = as_clean_str(clean_entry.get("id"))
         reservation = clean_entry.get("stage") == "correction_reservation"
+        unbound_reservation = reservation and clean_entry.get("executed", False) is None
+        if unbound_reservation:
+            originals[-1] = dict(originals[-1], executed=None)
         entry_pr = clean_entry.get("pr") or (scope_pr if reservation else None)
         semantic_key = (
             spec,
@@ -596,7 +597,7 @@ def summarize_metrics(data, codex_window=None):
         if reservation:
             # Verdict, disposition and failure class can change as the same attempt completes.
             semantic_key = semantic_key[:6]
-            if clean_entry.get("unbound_reservation") is True:
+            if unbound_reservation:
                 semantic_key += (tuple(event_ids(clean_entry)),)
         usage_key = (semantic_key, None if reservation else equivalence_key(clean_entry))
         # A resumed reservation can supply proof of execution after the first snapshot.

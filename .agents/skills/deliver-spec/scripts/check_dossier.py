@@ -368,8 +368,7 @@ def reservation_is_unbound(comment, expected_pr):
     pr = comment.get("pr")
     head = correction_head(comment)
     attempt = comment.get("attempt", 0)
-    return (comment.get("unbound_reservation") is True
-            or correction_revisions_conflict(comment, head)
+    return (correction_revisions_conflict(comment, head)
             or (expected_pr is not None and not is_nonempty_str(expected_pr))
             or (pr is not None and not is_nonempty_str(pr))
             or (head is not None and not is_revision_label(head))
@@ -624,10 +623,10 @@ def check_dossier(case, codex_window=None):
         else:
             entry = normalize_other_stage(comment, loc, current_head, errors)
 
-        # Retain the validation result after normalizing away raw revision and type differences.
+        # Explicitly unknown execution preserves the rejection through reconstruction.
         if unbound_reservation:
-            entry["unbound_reservation"] = True
-            originals[-1] = dict(originals[-1], unbound_reservation=True)
+            entry["executed"] = None
+            originals[-1] = dict(originals[-1], executed=None)
         if is_correction and not unbound_reservation and type(attempt) is int:
             pr = comment.get("pr")
             if not is_nonempty_str(pr):
