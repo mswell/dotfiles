@@ -509,6 +509,50 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             self.assertIn("extend negative controls", proc.stdout)
             self.assertNotIn("shorten preparation", proc.stdout)
 
+    def test_installed_resume_requires_criteria_on_their_own_journey(self):
+        gh = SimulatedGitHub()
+        gh.open_pr("#201", "#301", "h1")
+        gh.merge_pr("#201", "#301", "base1")
+        gh.open_pr("#202", "#302", "h2")
+        gh.add_pr_verification("#202", "#302", "h2", "PASS", "isolated")
+        ticket = gh.tickets["#202"]
+        ticket["candidate_impact"] = {"kind": "shared", "reason": "Shared download control"}
+        report = gh.journeys[0]
+        audit = {"id": "audit", "criteria": ["audit-log-records-download"], "completing_ticket": "#202"}
+        gh.journeys.append(audit)
+
+        def check_resume(comments, stage, expected_action):
+            # Both histories contain every criterion. Only the owning journey changes.
+            start = len(comments) - 1
+            record = comments[start]
+            for crossed in (True, False):
+                split = 1 if crossed else len(report["criteria"])
+                download = dict(record, criteria_verified=report["criteria"][:split])
+                log = dict(record, id="audit-pass", journeys=["audit"], evidence="audit log",
+                           criteria_verified=audit["criteria"] + report["criteria"][split:])
+                for first, second in ((download, log), (log, download)):
+                    with self.subTest(stage=stage, crossed=crossed, first=first["id"]):
+                        comments[start:] = [first, second]
+                        decision = self.plan_next(gh, "resume.json")
+                        if crossed:
+                            self.assertEqual(decision["action"], "pause")
+                            self.assertEqual(decision["reason"], f"{stage}_criteria_incomplete")
+                        else:
+                            self.assertEqual(decision["action"], expected_action)
+
+        gh.add_candidate_spec_verification("#202", "#302", "h2", "PASS", "report selection",
+                                           criteria_verified=report["criteria"][:1])
+        with self.subTest(stage="partial"):
+            partial = self.plan_next(gh, "partial.json")
+            self.assertEqual(partial["action"], "verify_spec_candidate")
+            self.assertCountEqual(partial["journeys"], [report["id"], audit["id"]])
+            self.assertEqual(partial["candidate_scope"][report["id"]]["status"], "included")
+        check_resume(ticket["comments"], "candidate_spec", "merge_pr")
+
+        gh.merge_pr("#202", "#302", "base2")
+        gh.add_final_base_spec_verification("base2", "PASS", "integrated report")
+        check_resume(gh.parent_comments, "final_base", "complete_spec")
+
     def test_installed_candidate_scope_does_not_filter_final_inventory(self):
         gh = SimulatedGitHub(spec_id="#88")
         gh.journeys[0]["completing_ticket"] = "#201"
