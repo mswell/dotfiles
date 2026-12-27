@@ -650,7 +650,7 @@ def check_dossier(case, codex_window=None):
         if stage in ("delivery_review", "verification") and comment.get("executed") is False:
             entry["executed"] = False
         key = equivalence_key(entry)
-        if stage == "correction_reservation" and entry.get("ambiguous_binding"):
+        if unbound_reservation:
             key = (key, tuple(event_ids(entry)))
         if key in seen_keys:
             deduplicated += 1

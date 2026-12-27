@@ -1067,6 +1067,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             ("inconsistent and independent", [invalid, valid], bound),
             ("inconsistent same ID", [dict(invalid, id="r-b"), valid], unbound),
             ("inconsistent explicit alias", [dict(invalid, duplicate_ids=["r-b"]), valid], unbound),
+            ("earlier ambiguity", [dict(valid, id="r-a", ambiguous_binding=True), valid], unbound),
             ("different valid results", [dict(valid, id="r-a", resulting_head="b3"), valid], unbound),
             ("different valid inputs", [dict(valid, id="r-a", input_head="a0"),
                                         dict(valid, input_head="b0")], unbound),
@@ -1115,6 +1116,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             (invalid, bound),
             (dict(valid, id="r-a", executed="true"), bound),
             (dict(invalid, id="r-b"), unbound),
+            (dict(valid, id="r-a", ambiguous_binding=True), unbound),
             (dict(valid, id="r-a", resulting_head="b3"), unbound),
         ]:
             for index, parents in enumerate(([probe, valid], [valid, probe])):

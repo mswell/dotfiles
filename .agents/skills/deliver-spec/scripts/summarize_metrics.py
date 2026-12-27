@@ -596,7 +596,7 @@ def summarize_metrics(data, codex_window=None):
         if reservation:
             # Verdict, disposition and failure class can change as the same attempt completes.
             semantic_key = semantic_key[:6]
-            if clean_entry.get("ambiguous_binding"):
+            if clean_entry.get("unbound_reservation") is True:
                 semantic_key += (tuple(event_ids(clean_entry)),)
         usage_key = (semantic_key, None if reservation else equivalence_key(clean_entry))
         # A resumed reservation can supply proof of execution after the first snapshot.
