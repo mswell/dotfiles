@@ -1700,6 +1700,163 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                             self.assertIsNone(row["total_tokens"])
                             self.assertEqual(row["unknown"]["input_tokens"], "conflicting_samples")
 
+    def test_stage_usage_resolves_only_selected_executed_reservation_aliases(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text(encoding="utf-8"))
+        child = dict(case["comments"][1], id="verify-a", attempt=1, head="b2")
+        child_copy = dict(child, id="verify-b")
+        complete = dict(id="reserve-a", author=child["author"], spec=case["spec"], ticket=case["ticket"],
+                        pr=case["pr"], stage="correction_reservation", attempt=1, head="b2",
+                        resulting_head="b2", executed=True, legacy=True)
+        complete_copy = dict(complete, id="reserve-b")
+        result_only = {key: value for key, value in complete.items() if key != "head"}
+        no_attempt = {key: value for key, value in complete.items() if key != "attempt"}
+        pending = {key: value for key, value in complete.items() if key != "resulting_head"}
+        pending = dict(pending, executed=False, disposition="reserved")
+        implicit_execution = {key: value for key, value in complete.items() if key != "executed"}
+        implicit_execution["disposition"] = "success"
+        outcome = dict(complete, id="outcome", stage="correction_outcome", legacy=False, disposition="success")
+        usage = {
+            "reserve-a": dict(revision="b2", input_tokens=11, output_tokens=7),
+            "outcome": dict(revision="b2", input_tokens=11, output_tokens=7),
+            "verify-a": dict(revision="b2", input_tokens=5, output_tokens=3, parent_id="reserve-a"),
+            "verify-b": dict(revision="b2", input_tokens=5, output_tokens=3, parent_id="reserve-b"),
+        }
+
+        variants = [
+            ("copied", [complete, complete_copy], usage, "correction_reservation", True),
+            ("explicit_alias", [dict(complete, duplicate_ids=["reserve-b"])], usage, "correction_reservation", True),
+            ("result_only", [result_only, dict(result_only, id="reserve-b")], usage, "correction_reservation", True),
+            ("no_attempt", [no_attempt, dict(no_attempt, id="reserve-b")], usage, "correction_reservation", True),
+            ("start_revision", [dict(complete, head="b1"), dict(complete_copy, head="b1")],
+             dict(usage, **{"reserve-a": dict(usage["reserve-a"], revision="b1")}), "correction_reservation", True),
+            ("resumed", [pending, complete, complete_copy], usage, "correction_reservation", True),
+            ("pending_only", [pending, dict(pending, id="reserve-b")], usage, None, False),
+            ("pending_alias", [complete, dict(pending, id="reserve-b")], usage, "correction_reservation", False),
+            ("stale", [dict(complete, disposition="stale"), dict(complete_copy, disposition="stale")],
+             usage, None, False),
+            ("malformed_result", [dict(complete, resulting_head="!?"), dict(complete_copy, resulting_head="!?")],
+             usage, None, False),
+            ("malformed_execution", [dict(complete, executed=1), dict(complete_copy, executed=1)], usage, None, False),
+            ("unexecuted", [dict(complete, executed=False), dict(complete_copy, executed=False)], usage, None, False),
+            ("implicit_execution", [implicit_execution, dict(implicit_execution, id="reserve-b")], usage, None, False),
+            ("invalid_attempt", [dict(complete, attempt=999), dict(complete_copy, attempt=999)], usage, None, False),
+            ("invalid_disposition", [dict(complete, disposition="unknown"), dict(complete_copy, disposition="unknown")],
+             usage, None, False),
+            ("foreign", [complete, dict(complete_copy, pr="#999")], usage, "correction_reservation", False),
+            ("ambiguous", [complete, dict(complete_copy, resulting_head="b3")], usage, None, False),
+            ("different_legacy_flags", [complete, dict(complete_copy, legacy=False)], usage, None, False),
+            ("different_dispositions", [complete, dict(complete_copy, disposition="reserved")], usage, None, False),
+            ("conflicting_samples", [complete, complete_copy],
+             dict(usage, **{"verify-b": dict(usage["verify-b"], output_tokens=4)}), "correction_reservation", False),
+            ("superseded", [complete, complete_copy, outcome], usage, "correction_outcome", False),
+            ("canonical", [complete, complete_copy, outcome, dict(outcome, id="canonical-copy")],
+             dict(usage, **{"verify-a": dict(usage["verify-a"], parent_id="outcome"),
+                            "verify-b": dict(usage["verify-b"], parent_id="canonical-copy")}),
+             "correction_outcome", True),
+        ]
+
+        def run(script, data):
+            path = self.write_json("reservation-alias.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        for variant, parents, samples, correction, child_counted in variants:
+            comments = [*parents, child, child_copy]
+            for ordered in (comments, comments[::-1]):
+                with self.subTest(variant=variant, first=ordered[0]["id"]):
+                    config = dict(case, current_head="b2", local_usage=samples)
+                    dossier = run("check_dossier", dict(config, comments=ordered))
+                    metrics = run("summarize_metrics", dict(config, entries=ordered))
+                    reconstructed = run("summarize_metrics", dict(dossier, local_usage=samples))
+                    for report in [dossier, metrics, reconstructed]:
+                        row, = [item for item in report["stage_usage"]["rows"] if item["stage"] == "verification"]
+                        self.assertEqual(row["total_tokens"], 8 if child_counted else None)
+                        if not child_counted:
+                            self.assertEqual(row["unknown"]["input_tokens"], "conflicting_samples")
+                        if variant == "result_only":
+                            reservation, = [item for item in report["stage_usage"]["rows"]
+                                            if item["stage"] == "correction_reservation"]
+                            self.assertEqual((reservation["revision"], reservation["total_tokens"]), ("b2", 18))
+                    for report in (metrics, reconstructed):
+                        tree = report["execution_usage"]
+                        expected_stages = {correction: 18} if correction else {}
+                        if child_counted:
+                            expected_stages["verification"] = 8
+                        self.assertEqual(tree["stage_tokens"], expected_stages)
+                        self.assertEqual(tree["total_tokens"], 26 if child_counted else None)
+                        self.assertEqual(tree["token_coverage"], "2/2" if child_counted else ("1/2" if correction else "0/1"))
+                        self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"],
+                                         int(correction is not None))
+                        if correction:
+                            self.assertEqual(report["delivery_outcome"]["interrupted_reservations"]["numerator"], 0)
+
+        # Spec-wide historical input carries the PR on each event.
+        unscoped = dict(case, pr=None, authorized_scope=dict(case["authorized_scope"], pr=None))
+        for foreign_parents, foreign_children, coverage, corrections in [
+            ([complete, dict(complete_copy, pr="#999")], [child, child_copy], "0/1", 0),
+            ([complete, complete_copy], [dict(child, pr="#999"), dict(child_copy, pr="#999")], "1/2", 1),
+        ]:
+            comments = [*foreign_parents, *foreign_children]
+            for ordered in (comments, comments[::-1]):
+                with self.subTest(variant="different_prs", parents=foreign_parents, first=ordered[0]["id"]):
+                    dossier = run("check_dossier", dict(unscoped, comments=ordered, local_usage=usage))
+                    direct = run("summarize_metrics", dict(spec=case["spec"], entries=ordered, local_usage=usage))
+                    reconstructed = run("summarize_metrics", dict(dossier, local_usage=usage))
+                    for report in (dossier, direct, reconstructed):
+                        row, = [item for item in report["stage_usage"]["rows"] if item["stage"] == "verification"]
+                        self.assertIsNone(row["total_tokens"])
+                        self.assertEqual(row["unknown"]["input_tokens"], "conflicting_samples")
+                    for report in (direct, reconstructed):
+                        self.assertEqual(report["execution_usage"]["token_coverage"], coverage)
+                        self.assertIsNone(report["execution_usage"]["total_tokens"])
+                        self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], corrections)
+
+        cross_ticket = [complete, complete_copy, dict(child, ticket="#94"), dict(child_copy, ticket="#94")]
+        for ordered in (cross_ticket, cross_ticket[::-1]):
+            with self.subTest(variant="different_tickets", first=ordered[0]["id"]):
+                direct = run("summarize_metrics", dict(spec=case["spec"], entries=ordered, local_usage=usage))
+                row, = [item for item in direct["stage_usage"]["rows"] if item["stage"] == "verification"]
+                self.assertIsNone(row["total_tokens"])
+                self.assertEqual(row["unknown"]["input_tokens"], "conflicting_samples")
+                self.assertEqual(direct["execution_usage"]["token_coverage"], "1/2")
+                self.assertIsNone(direct["execution_usage"]["total_tokens"])
+
+        padded_ticket = f" {case['ticket']} "
+        same_ticket = [complete, complete_copy, dict(child, ticket=padded_ticket), dict(child_copy, ticket=padded_ticket)]
+        for ordered in (same_ticket, same_ticket[::-1]):
+            with self.subTest(variant="padded_ticket", first=ordered[0]["id"]):
+                direct = run("summarize_metrics", dict(spec=case["spec"], entries=ordered, local_usage=usage))
+                row, = [item for item in direct["stage_usage"]["rows"] if item["stage"] == "verification"]
+                self.assertEqual(row["total_tokens"], 8)
+                tree = direct["execution_usage"]
+                self.assertEqual((tree["total_tokens"], tree["token_coverage"]), (26, "2/2"))
+
+        invalid_scope = dict(case, pr={}, authorized_scope=dict(case["authorized_scope"], pr={}), handoffs=[])
+        no_pr = {key: value for key, value in complete.items() if key != "pr"}
+        comments = [no_pr, dict(no_pr, id="reserve-b"), dict(child, pr=None), dict(child_copy, pr=None)]
+        dossier = run("check_dossier", dict(invalid_scope, comments=comments, local_usage=usage))
+        direct = run("summarize_metrics", dict(invalid_scope, entries=comments, local_usage=usage))
+        reconstructed = run("summarize_metrics", dict(dossier, local_usage=usage))
+        for report in (dossier, direct, reconstructed):
+            row, = [item for item in report["stage_usage"]["rows"] if item["stage"] == "verification"]
+            self.assertIsNone(row["total_tokens"])
+        for report in (direct, reconstructed):
+            self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 0)
+
+        for parent in (complete, outcome):
+            parent = dict(parent, ticket=f" {case['ticket']} ")
+            single_child = dict(usage["verify-a"], parent_id=parent["id"])
+            for scope in (dict(spec=case["spec"]), case):
+                with self.subTest(stage=parent["stage"], scope_ticket=scope.get("ticket")):
+                    report = run("summarize_metrics", dict(
+                        scope, entries=[parent, child], local_usage=dict(usage, **{"verify-a": single_child})
+                    ))
+                    self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 1)
+                    self.assertEqual(report["delivery_outcome"]["interrupted_reservations"]["numerator"], 0)
+                    self.assertEqual(report["execution_usage"]["total_tokens"], 26)
+
     def test_execution_tree_separates_attributed_and_unattributed_usage(self):
         def entry(key, stage, ticket="#201", **extra):
             return dict(id=key, spec="#88", ticket=ticket, stage=stage, revision="b1", attempt=0, **extra)

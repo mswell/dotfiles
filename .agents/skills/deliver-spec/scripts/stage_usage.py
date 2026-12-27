@@ -128,7 +128,21 @@ def execution_ids(entries):
     return ids, invalid
 
 
-def measurement(entry, samples, known_parents=None):
+def parent_execution_index(entry, key, runs, ids):
+    index = ids.get(str(key)) if type(key) in (str, int) else None
+    if index is not None:
+        parent = runs[index]
+        if parent.get("stage") in ("correction_reservation", "correction_outcome"):
+            ticket = entry.get("ticket")
+            if isinstance(ticket, str):
+                ticket = ticket.strip()
+            for field, child_scope in (("ticket", ticket), ("pr", entry.get("pr"))):
+                if child_scope is not None and parent.get(field) not in (None, child_scope):
+                    return None
+    return index
+
+
+def measurement(entry, samples, runs, ids):
     if (entry.get("conflicting_id")
             or (entry.get("stage") == "correction_outcome" and entry.get("ambiguous_binding"))):
         return {}, "ambiguous_binding"
@@ -138,10 +152,10 @@ def measurement(entry, samples, known_parents=None):
     matches = [item for item in candidates if item.get("revision") == revision]
     sample = matches[0] if matches else {}
     def signature(item):
-        parent = item.get("parent_id")
-        if known_parents is not None and type(parent) in (str, int) and str(parent) in known_parents:
+        parent = parent_execution_index(entry, item.get("parent_id"), runs, ids)
+        if parent is not None:
             # A replay can use a different alias for the same parent execution.
-            return ("resolved", json.dumps(dict(item, parent_id=known_parents[str(parent)]), sort_keys=True))
+            return ("resolved", json.dumps(dict(item, parent_id=parent), sort_keys=True))
         return ("raw", json.dumps(item, sort_keys=True))
 
     # Token counts and interval bounds require integers, even when 0 == False or 1 == 1.0.
@@ -154,22 +168,27 @@ def measurement(entry, samples, known_parents=None):
     return sample, reason
 
 
-def stage_usage(entries, samples, ticket=None, codex_status=None, *, is_correction_parent):
+def execution_runs(entries, corrections):
+    runs = [entry for entry in collapse_collisions(entries)
+            if entry.get("stage") not in NON_EXECUTION_STAGES
+            and entry.get("executed") is not False]
+    runs.extend(corrections)
+    return runs
+
+
+def stage_usage(entries, samples, ticket=None, codex_status=None, *, corrections):
     samples = samples if isinstance(samples, dict) else {}
     entries = list(entries)
-    ids, invalid = execution_ids(entries)
-    # Only bound outcomes can supply correction aliases for a parent execution.
-    parent_indices = {index for index, entry in enumerate(entries)
-                      if index not in invalid and not entry.get("ambiguous_binding")
-                      and entry.get("executed") is not False
-                      and (entry.get("stage") not in NON_EXECUTION_STAGES or is_correction_parent(entry))}
-    parents = {key: index for key, index in ids.items() if index in parent_indices}
+    runs = execution_runs(entries, corrections)
+    ids, invalid = execution_ids(runs)
+    parents = {key: index for key, index in ids.items()
+               if index not in invalid and not runs[index].get("ambiguous_binding")}
     rows = []
     for entry in collapse_collisions(entries):
         revision = entry.get("revision") or entry.get("head")
         stage = entry.get("stage")
         row = {"stage": stage if isinstance(stage, str) and re.fullmatch(r"[a-z_]{1,64}", stage) else None, "unknown": {}}
-        sample, reason = measurement(entry, samples, parents)
+        sample, reason = measurement(entry, samples, runs, parents)
         if sample.get("counter", "incremental") != "incremental" or sample.get("scope", "exclusive") != "exclusive":
             sample = {}
             reason = "unsupported_accounting"
@@ -235,12 +254,9 @@ def union_ms(intervals):
 def execution_usage(entries, samples, corrections):
     samples = samples if isinstance(samples, dict) else {}
     reservations = sum(entry.get("stage") == "correction_reservation" for entry in entries)
-    runs = [entry for entry in collapse_collisions(entries)
-            if entry.get("stage") not in NON_EXECUTION_STAGES
-            and entry.get("executed") is not False]
-    runs.extend(corrections)
+    runs = execution_runs(entries, corrections)
     ids, invalid = execution_ids(runs)
-    observations = [measurement(entry, samples, ids) for entry in runs]
+    observations = [measurement(entry, samples, runs, ids) for entry in runs]
     measurements = [sample for sample, _ in observations]
     scopes = [sample.get("scope", "exclusive") for sample in measurements]
 
@@ -274,7 +290,7 @@ def execution_usage(entries, samples, corrections):
             if parent is None:
                 return chain, None
             # A parent outside this round's executions, such as a pause or another spec, is unknown.
-            current = ids.get(str(parent)) if type(parent) in (str, int) else None
+            current = parent_execution_index(runs[current], parent, runs, ids)
             if current is None:
                 return chain, "orphan"
 
