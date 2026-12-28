@@ -469,6 +469,7 @@ For the current spec's `execution_usage`, add `intervals_ms` such as `[["active"
 Use complete half-open intervals with nonnegative integer millisecond bounds and an `interval_clock` label that uniquely identifies a shared origin across those observations.
 Keep the label stable across replay and change it when the origin changes, such as after a monotonic clock reset.
 Use a private label of up to 80 letters, digits, dots or hyphens starting with a letter or digit, and set `source` to `harness`, `manual` or `fixture` when known.
+The existing label validator reserves the prefixes `sk-`, `pk-`, `sess-` and `session-`, regardless of case.
 Report source counts and clock compatibility without exposing clock labels.
 For legacy inputs that omit every interval clock, preserve the shared-clock assumption and report `legacy_assumed_shared`.
 Treat unlabelled intervals as a different clock domain when the input also supplies labelled intervals.
