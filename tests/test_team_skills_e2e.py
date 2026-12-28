@@ -452,9 +452,18 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             return json.loads(report.stdout)["effective_profile"]
 
         invalid_history = self.consumer / "invalid-profiles.jsonl"
+
+        def assert_invalid_profile(record):
+            invalid_history.write_text(json.dumps(record) + "\n")
+            summary = observe(invalid_history)
+            self.assertEqual(summary["status"], "invalid_records")
+            self.assertEqual(summary["observed"], [])
+            self.assertEqual(summary["coverage"]["ratio"], "0/1")
+
         light = compact["profile"]
         for changes in (dict(scope=dict(light["scope"], population="fixture")),
-                        dict(gain=-1), dict(gain=0), dict(gain=float("inf")), dict(repetitions=1),
+                        dict(gain=-1), dict(gain=0), dict(gain=float("inf")), dict(gain=10**400),
+                        dict(repetitions=1),
                         dict(risk=["reversible_docs", "permissions"]),
                         dict(additional_checks=["extend negative controls"]),
                         dict(evidence_sha256="invalid-digest"), dict(metric="invalid-metric"),
@@ -463,11 +472,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                         dict(effective="Standard", reason="insufficient"),
                         dict(effective="Standard", reason="simulation_only", gain=0)):
             with self.subTest(changes=changes):
-                invalid_history.write_text(json.dumps(dict(light, **changes)) + "\n")
-                summary = observe(invalid_history)
-                self.assertEqual(summary["status"], "invalid_records")
-                self.assertEqual(summary["observed"], [])
-                self.assertEqual(summary["coverage"]["ratio"], "0/1")
+                assert_invalid_profile(dict(light, **changes))
         profile_summary = observe(history)
         self.assertEqual(profile_summary["observed"], ["Light", "Standard"])
         self.assertEqual(profile_summary["coverage"]["ratio"], "7/7")
@@ -479,13 +484,29 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             self.assertEqual(fallback["effective"], "Standard", key)
             if key == "source":
                 self.assertEqual(fallback["reason"], "simulation_only")
+            elif key == "population":
+                self.assertEqual(fallback["reason"], "scope_mismatch")
+                with self.subTest(reason=fallback["reason"]):
+                    assert_invalid_profile(dict(fallback, evidence_sha256=None))
             plan[key] = original
         runs[-1]["duration_s"] = 6
         self.assertEqual(run(*reviewed())["profile"]["effective"], "Standard")
         runs[-1]["duration_s"] = 3
         runs[-1]["outcomes"]["fixed-a"] = "PASS"
         self.assertEqual(run(*reviewed())["profile"]["effective"], "Standard")
-        self.assertEqual(run(*options)["profile"]["reason"], "unreviewed_evidence")
+        unreviewed = run(*options)["profile"]
+        self.assertEqual(unreviewed["reason"], "unreviewed_evidence")
+        unreviewed.pop("evidence_sha256")
+        with self.subTest(reason=unreviewed["reason"]):
+            assert_invalid_profile(unreviewed)
+
+        missing = run("--light", "--evidence", str(self.consumer / "missing.json"))["profile"]
+        self.assertEqual(missing["reason"], "invalid_evidence")
+        self.assertNotIn("evidence_sha256", missing)
+        plan["repetitions"] = 0
+        malformed = run(*reviewed())["profile"]
+        self.assertEqual(malformed["reason"], "invalid_evidence")
+        self.assertIn("evidence_sha256", malformed)
 
         plan["repetitions"] = 1
         runs[:] = [observation for observation in runs if observation["repeat"] == 1]

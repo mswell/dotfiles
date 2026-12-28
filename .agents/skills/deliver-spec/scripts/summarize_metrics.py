@@ -519,32 +519,49 @@ def valid_profile_record(row):
         if not isinstance(notes, list) or not all(map(is_nonempty_str, notes)):
             return False
 
+    has_comparison = bool({"scope", "metric", "repetitions", "gain"}.intersection(row))
+    has_digest = "evidence_sha256" in row
+    digest = row.get("evidence_sha256")
+    valid_digest = isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+    plain_record = not (has_comparison or has_digest)
     if requested == "Standard":
-        return effective == "Standard" and reason == "disabled"
+        return effective == "Standard" and reason == "disabled" and plain_record
     if requested != "Light":
         return False
+
+    reversible_docs = row["risk"] == ["reversible_docs"] and not row["additional_checks"]
     if effective == "Standard":
-        if reason in ("risk", "insufficient_evidence", "unreviewed_evidence", "scope_mismatch", "invalid_evidence"):
-            return True
+        if reason == "risk":
+            return plain_record and not reversible_docs
+        if not reversible_docs:
+            return False
+        if reason == "insufficient_evidence":
+            return plain_record
+        if reason in ("unreviewed_evidence", "scope_mismatch"):
+            return not has_comparison and valid_digest
+        if reason == "invalid_evidence":
+            return not has_comparison and (not has_digest or valid_digest)
         if reason not in ("rejected", "insufficient", "no_gain", "simulation_only"):
             return False
     elif effective != "Light" or reason != "reviewed_compact_gain":
         return False
 
     # Check the runner's recorded outcome without replaying its evidence or approval.
-    scope, digest = row.get("scope"), row.get("evidence_sha256")
+    scope = row.get("scope")
     gain, repetitions = row.get("gain"), row.get("repetitions")
     scope_fields = {"environment", "inputs", "references", "journey", "population"}
-    finite_gain = type(gain) in (int, float) and -math.inf < gain < math.inf
-    if not (is_nonempty_str(row["ticket"]) and is_nonempty_str(row["head"])
-            and isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+    if not (reversible_docs and is_nonempty_str(row["ticket"]) and is_nonempty_str(row["head"])
+            and valid_digest
             and isinstance(scope, dict) and set(scope) == scope_fields
             and all(map(is_nonempty_str, scope.values())) and scope["population"] == "live"
-            and row["risk"] == ["reversible_docs"] and not row["additional_checks"]
             and row.get("metric") in ("cost", "duration_s")
             and type(repetitions) is int and repetitions > 0 and "gain" in row):
         return False
 
+    try:
+        finite_gain = is_number(gain)
+    except OverflowError:
+        return False
     positive_gain = finite_gain and gain > 0
     if effective == "Light":
         return positive_gain and repetitions >= 2
