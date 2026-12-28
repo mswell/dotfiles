@@ -103,6 +103,9 @@ Melhorias reutilizáveis vão para um PR separado em `mswell/dotfiles`.
 A skill sincroniza cópias locais compatíveis e preserva instalações via symlink.
 A reflexão funciona da mesma forma com ou sem transcrições locais, pstack, `correct` ou Brainmaxxing instalados e sem exigir um vault `brain/`.
 Para resumir de forma reproduzível e somente leitura as métricas de retrabalho (aceite inicial, inconclusivos, correções executadas separadas de reservas interrompidas, intervenção humana, reincidência, tempo e custo por aceite somente com unidades e dados suficientes) e o efeito posterior ao aceite (regressões associadas a jornadas e revisões com evidência, distinção entre ausência de acompanhamento e zero regressões, deduplicação em retomadas e taxa de escape apenas sobre janelas completas, sem acessar produção, coletar telemetria externa, disparar tarefas ou publicar por padrão), rode `.agents/skills/deliver-spec/scripts/summarize_metrics.py`.
+No fechamento, o relatório reúne os perfis efetivos observados, cobertura de tokens e tempos, custos medidos e indicadores de qualidade.
+Passe o histórico privado da rodada com `--profile-history history.jsonl` quando disponível.
+O relatório é descritivo, e a avaliação de ganhos exige a comparação pareada da skill.
 Os dois comandos de dossiê e métricas exibem uso local por etapa, com motivo para valores desconhecidos e cobertura por campo.
 Desde a primeira entrega, mantenha o mapa opcional `local_usage` apenas nas entradas locais dos dois comandos, conforme o [exemplo da skill](../../.agents/skills/deliver-spec/SKILL.md#observe-stage-usage-locally).
 Nunca copie as medições para o GitHub ou repasses entre agentes.

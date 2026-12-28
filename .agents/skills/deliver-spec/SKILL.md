@@ -72,7 +72,8 @@ Omission retains legacy behavior for unbudgeted runs.
 
 For a local suite in the [compact report format](#optional-compact-tool-results), use the [profile runner](scripts/run_profile.py) when evaluating or resuming adaptation.
 Pass only authorized inputs that can also be displayed in full locally.
-Keep its append-only history beside the private dossier and compare successive records by spec, ticket, revision and attempt.
+Keep one append-only history file per round beside the private dossier, reusing it on resume.
+Compare successive records by spec, ticket, revision and attempt.
 Never publish these files or use history as approval.
 
 ```sh
@@ -355,6 +356,7 @@ Reuse an equivalent unresolved pause comment rather than duplicating it on each 
 Return the comment URL and next step to the user; if GitHub rejects the write or the destination cannot be established, report that explicitly and remain paused.
 Reflect on the dossier through the pause only if the user explicitly requested partial reflection.
 Partial reflection leaves the delivery pause in effect.
+Generate the [private round summary](#summarize-rework-metrics-and-post-acceptance-regressions) through the pause when local observations are available.
 
 ## Complete the spec
 
@@ -367,6 +369,7 @@ When the spec defines transversal journeys, launch an isolated `verify-spec` ses
   Do not reopen closed PRs, consume correction attempts of closed PRs, or revert commits automatically; run partial reflection only if explicitly requested by the user.
 - For a single issue without transversal journeys, preserve the proportional flow: complete the spec and run full reflection directly after the single ticket's isolated verification, confirmed merge, and base sync.
 
+Generate the [private round summary](#summarize-rework-metrics-and-post-acceptance-regressions) at completion.
 On restart, the same completion and final-base acceptance gates apply to tickets confirmed from GitHub.
 Keep `deliver-issue`, `team-code-review`, `verify-pr`, and `verify-spec` independent so each remains directly usable outside `deliver-spec`.
 
@@ -620,12 +623,32 @@ Keep plans, observations and reports local.
 
 ## Summarize rework metrics and post-acceptance regressions
 
-Produce a reproducible, read-only summary from the reconstructed dossier and explicitly provided post-acceptance feedback, keeping delivery outcome strictly separate from observed post-acceptance effect.
+Produce a private, reproducible, read-only summary from the reconstructed dossier, carried-forward local observations and explicitly provided post-acceptance feedback.
+Read the effective profile, token and time coverage, observed costs, rework, finding attribution and post-acceptance effect together.
+Keep the distinction between delivery outcome and post-acceptance effect.
+If local measurements are unavailable, report the gaps and proceed with the existing delivery or pause outcome.
 Report numerator, denominator, window, and coverage for first-pass acceptance, inconclusive verdicts, executed corrections, human intervention, and recurrence; separate interrupted correction reservations from executed corrections, handle zero denominators cleanly without dividing by zero, and compute time and cost per acceptance only when units and data are sufficient (otherwise report `unknown` with an explicit reason).
 Link post-acceptance regressions to journeys and revisions only when supporting evidence is present, distinguish `no_follow_up_recorded` from `zero_regressions`, deduplicate repeated events across restarts, and count only completed follow-up windows in the escape rate (excluding partial windows).
 Never access production, collect external telemetry, dispatch tasks, or publish metrics by default; keep the report local or strictly within already authorized sharing scope, omitting private data.
 
-To generate this summary reproducibly in read-only mode, run `python3 <skill-directory>/scripts/summarize_metrics.py <metrics_input.json> [--json]` using the [bundled summarizer](scripts/summarize_metrics.py).
-- **Input**: `spec`, optional `window` (`label`, `start`, `end`, `status`), optional `orchestration_identities`, optional `sharing_scope` (`mode`: `local_only` or `authorized_scope`, `authorized_targets`, `publish_by_default`), `tickets` (`id`, `accepted`, `accepted_revision`, optional `duration` and `cost` objects with `value` and `unit`), `entries` (attributable dossier events), and `follow_ups` (explicitly provided post-acceptance windows with `id`, `ticket`, `journey_id`, `revision`, `window_start`, `window_end`, `window_status`, and `regressions`).
-- **Output**: `mode` (`read_only`), `production_access` (`false`), `external_telemetry_collected` (`false`), `tasks_dispatched` (`[]`), `published_destinations` (`[]`), `side_effects_executed` (`[]`), `sharing`, `safety`, `hygiene`, `counts`, `deduplication`, `delivery_outcome` (rework ratios, separated `interrupted_reservations`, and guarded `time_per_acceptance` / `cost_per_acceptance`), and `post_acceptance_effect` (`follow_up_recorded`, `follow_up_status`, `completed_windows_count`, `excluded_partial_windows`, `escape_rate`, and linked `regressions`).
+Run the [bundled summarizer](scripts/summarize_metrics.py) with the reconstructed entries, retaining `local_usage` and `local_findings` separately and adding `local_cohort` when available.
+Pass `--codex-window FILE` if using a local Codex import.
 
+```sh
+python3 "$skill/scripts/summarize_metrics.py" metrics_input.json --profile-history history.jsonl --json
+```
+
+Pass only the [profile runner history](#execute-a-reviewed-profile) for this round.
+Omit `--profile-history` when no history was recorded.
+The summary checks the format of supplied runner records and reports their effective profile labels and coverage after scope filtering.
+Unreadable history leaves profiles unknown.
+Invalid records are reported as coverage gaps and other specs are excluded.
+Coverage describes the supplied history rows.
+Keep a separate file per round because the runner omits a round identifier.
+
+The round summary is descriptive and grants no adaptation authorization.
+Evaluate gain separately with the [paired comparison](#compare-strategies-locally) and use the existing independent review and approval gates for any profile change.
+
+- **Input**: `spec`, optional `window` (`label`, `start`, `end`, `status`), optional `orchestration_identities`, optional `sharing_scope` (`mode`: `local_only` or `authorized_scope`, `authorized_targets`, `publish_by_default`), `tickets` (`id`, `accepted`, `accepted_revision`, optional `duration` and `cost` objects with `value` and `unit`), `entries` (attributable dossier events), and `follow_ups` (explicitly provided post-acceptance windows with `id`, `ticket`, `journey_id`, `revision`, `window_start`, `window_end`, `window_status`, and `regressions`).
+- **Output**: `mode` (`read_only`), `production_access` (`false`), `external_telemetry_collected` (`false`), `tasks_dispatched` (`[]`), `published_destinations` (`[]`), `side_effects_executed` (`[]`), `sharing`, `safety`, `hygiene`, `counts`, `deduplication`, `delivery_outcome` (rework ratios, separated `interrupted_reservations`, and guarded `time_per_acceptance` / `cost_per_acceptance`), `post_acceptance_effect` (`follow_up_recorded`, `follow_up_status`, `completed_windows_count`, `excluded_partial_windows`, `escape_rate`, and linked `regressions`).
+- **Closeout fields**: `effective_profile`, `comparison`, `cost_per_accepted_spec`, `execution_usage`, `stage_usage`, and `finding_attribution`.
