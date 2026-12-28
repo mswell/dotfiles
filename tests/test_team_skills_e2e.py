@@ -1804,6 +1804,190 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             self.assertNotIn(private, json.dumps(filtered))
             self.assertEqual(filtered["rows"][0]["unknown"]["model"], "invalid")
 
+    def test_installed_codex_observation_lifecycle(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        template = json.loads(fixture.read_text().replace('"#93"', '"#201"'))
+        review, verification = [dict(comment, kind=comment["stage"]) for comment in template["comments"]]
+        markers = ("private-export-marker", "private-stream-marker", "private-payload-marker")
+        with tempfile.TemporaryDirectory(prefix="adapter-state-") as state:
+            private = Path(state)
+            window = private / f"{markers[0]}.json"
+            alternate = private / "incremental-fixture-v1.json"
+            source = ROOT / "tests/fixtures/deliver-spec/produce_incremental_usage.py"
+            alternate.write_bytes(subprocess.check_output([sys.executable, str(source), review["id"], "b1"]))
+            alternate_before = alternate.read_bytes()
+
+            def invoke(script, data, *options, rejected=None):
+                path = self.write_json(f"{script}.json", data)
+                proc = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path),
+                                          "--json", *options)
+                for marker in markers:
+                    self.assertNotIn(marker, proc.stdout + proc.stderr)
+                self.assertEqual(proc.returncode, int(rejected is not None), proc.stderr)
+                if rejected is not None:
+                    self.assertEqual(proc.stdout, "")
+                    self.assertIn(rejected, proc.stderr)
+                    return None
+                return json.loads(proc.stdout)
+
+            def export(records, *bounds):
+                counts = [dict(type="event_msg", payload=dict(type="token_count", info=dict(
+                    total_token_usage=dict(input_tokens=incoming, cached_input_tokens=cached,
+                                            output_tokens=outgoing)))) for incoming, cached, outgoing in records]
+                # A synthetic canary in an unused field must stay local; real exports are metadata-only.
+                counts[0]["payload"]["unused"] = markers[2]
+                return dict(id=markers[1], records=counts, bounds=bounds)
+
+            def bound(stage, start, end):
+                return dict(spec=template["spec"], ticket=template["ticket"], pr=template["pr"],
+                            stage=stage, revision="b1", attempt=0, start=start, end=end)
+
+            # Independent expectations: review 100 input, 60 cached, 20 output;
+            # verification 30 input, 10 cached, 7 output. The final 900 input is outside both bounds.
+            counts = [(20, 5, 4), (120, 65, 24), (150, 75, 31), (1050, 75, 31)]
+            during_pause = export(counts[:2], bound("delivery_review", 0, 1), bound("verification", 1, None))
+            resumed = export(counts, bound("delivery_review", 0, 1), bound("verification", 1, 2))
+
+            def journey(mode):
+                gh = SimulatedGitHub(spec_id=template["spec"])
+                ticket = gh.tickets[template["ticket"]]
+                controls = []
+
+                def plan(action, reason=None):
+                    # The parent spec for this rehearsal contains one ticket and no transversal journey.
+                    snapshot = dict(gh.snapshot(), tickets=[ticket], transversal_acceptance={})
+                    decision = invoke("plan_next_action", snapshot)
+                    self.assertEqual(decision["action"], action, decision["reason"])
+                    if reason is not None:
+                        self.assertEqual(decision["reason"], reason)
+                    self.assertEqual(decision["attempts_used"], 0)
+                    self.assertTrue(decision["live_recheck_required"])
+                    controls.append(decision)
+                    return decision
+
+                def dossier_input():
+                    return dict(template, comments=ticket["comments"])
+
+                def observe(streams, statuses, totals):
+                    options = ("--codex-window", str(window)) if mode != "off" else ()
+                    if mode == "broken":
+                        window.write_text(f'{{"broken":"{markers[2]}"', encoding="utf-8")
+                    elif mode == "on":
+                        window.write_text(json.dumps(dict(version=2, streams=streams)), encoding="utf-8")
+                    dossier = invoke("check_dossier", dossier_input(), *options)
+                    pr = ticket["linked_prs"][0]
+                    accepted = ticket["state"] == "closed" and pr["merged"] and gh.base_synced
+                    outcome = dict(id=ticket["id"], accepted=accepted)
+                    if accepted:
+                        outcome["accepted_revision"] = pr["merged_head"]
+                    metrics = invoke("summarize_metrics", dict(dossier, tickets=[outcome]), *options)
+                    usage = dossier.pop("stage_usage")
+                    self.assertEqual(metrics.pop("stage_usage"), usage)
+                    execution = metrics.pop("execution_usage")
+                    self.assertEqual(dossier["handoff_count"], 2)
+                    self.assertEqual(metrics["published_destinations"], [])
+                    self.assertEqual(metrics["side_effects_executed"], [])
+                    self.assertFalse(metrics["external_telemetry_collected"])
+                    self.assertEqual(metrics["delivery_outcome"]["tickets_in_scope"], 1)
+                    self.assertEqual(metrics["delivery_outcome"]["accepted_tickets"], int(accepted))
+                    # Dossier rows include control records. Execution coverage counts work only.
+                    work = sum(total is not None for total in totals)
+                    counted = work if mode == "on" else 0
+                    self.assertEqual(usage["coverage"]["total_tokens"], f"{counted}/{len(totals)}")
+                    self.assertEqual(execution["token_coverage"], f"{counted}/{work}")
+                    if mode == "on":
+                        self.assertEqual([row["status"] for row in usage["codex_import"]["bounds"]], statuses)
+                        self.assertEqual([row["total_tokens"] for row in usage["rows"]], totals)
+                    else:
+                        self.assertEqual(usage.get("codex_import"), "unavailable" if mode == "broken" else None)
+                        self.assertTrue(all(row["total_tokens"] is None for row in usage["rows"]))
+                    controls.extend((dossier, metrics))
+                    return dossier, usage, execution
+
+                plan("deliver_ticket")
+                gh.open_pr(template["ticket"], template["pr"], "b1", ci_status="pending")
+                self.assertEqual(plan("verify_pr")["head"], "b1")
+                ticket["comments"].append(review)
+                pause = dict(id="c-pause", kind="pause", stage="pause", author=gh.orchestrator_identity,
+                             spec=gh.spec_id, ticket=template["ticket"], pr=template["pr"], head="b1",
+                             attempt=0, attempts_used=0, reason="Verification interrupted",
+                             evidence="Resume isolated verification")
+                ticket["comments"].append(pause)
+                decision = plan("pause", "attributable_pause_active")
+                self.assertEqual((decision["ticket"], decision["pr"], decision["pause_target"]),
+                                 (template["ticket"], template["pr"], "pr"))
+                self.assertIn("Resume isolated verification", decision["evidence"])
+                observe([during_pause], ["imported", "open"], [120, None])
+
+                # A new planner process reconstructs the round and still requires PR verification.
+                pause["resolved"] = True
+                plan("verify_pr")
+                observe([during_pause, resumed], ["imported", "pending"], [120, None])
+                ticket["comments"].append(verification)
+                plan("wait_for_ci", "ci_pending_on_verified_head")
+                gh.push_new_head(template["ticket"], template["pr"], "b1", ci_status="green")
+                merge = plan("merge_pr", "verified_and_ci_green")
+                ticket["comments"].append(dict(
+                    id="c-merge-intent", kind="merge_intent", stage="merge_intent",
+                    author=gh.orchestrator_identity, spec=merge["spec"], ticket=merge["ticket"],
+                    pr=merge["pr"], head=merge["head"], attempt=0, evidence=merge["evidence"][0],
+                ))
+                gh.merge_pr(template["ticket"], template["pr"], "merged-base")
+                gh.base_synced = False
+                plan("sync_base", "local_base_behind_remote")
+                gh.base_synced = True
+                close = plan("complete_spec")
+                self.assertEqual((close["head"], close["acceptance_status"]), ("merged-base", "accepted"))
+                dossier, usage, execution = observe([during_pause, resumed, resumed],
+                                                    ["imported", "imported"], [120, None, 37, None])
+                if mode == "on":
+                    self.assertEqual(execution["total_tokens"], 157)
+                    fields = ("input_tokens", "cached_input_tokens", "output_tokens")
+                    self.assertEqual([tuple(row[key] for key in fields) for row in usage["rows"]],
+                                     [(100, 60, 20), (None, None, None), (30, 10, 7), (None, None, None)])
+                self.assertEqual(gh.published_real_prs, 0)
+                controls.extend((ticket["comments"], template["handoffs"]))
+                for marker in markers:
+                    self.assertNotIn(marker, json.dumps(controls))
+                return controls, dossier_input(), dossier
+
+            window.touch(mode=0o600)
+            baseline, _, _ = journey("off")
+            broken, _, _ = journey("broken")
+            enabled, dossier_input, dossier = journey("on")
+            self.assertEqual(enabled, baseline)
+            self.assertEqual(broken, baseline)
+
+            # The handoff checker rejects private history without printing its contents.
+            for field, value, diagnostic in (
+                ("private_transcript", markers[2], "forbidden private log/transcript field"),
+                ("scope_source", markers[2], ".scope_source: expected 'user_invocation'"),
+                ("spec", markers[2], ".spec: must match authorized spec"),
+                ("ticket", markers[2], ".ticket: must match authorized ticket"),
+                ("pr", markers[2], ".pr: must match authorized PR"),
+                ("permitted_actions", [markers[2]], ".permitted_actions: unauthorized actions"),
+                (markers[2], {"private_transcript": "synthetic text"}, "forbidden private log/transcript field"),
+            ):
+                with self.subTest(field=field):
+                    unsafe = dict(template["handoffs"][1], **{field: value})
+                    invoke("check_dossier", dict(dossier_input, handoffs=[unsafe]), rejected=diagnostic)
+
+            # Disabling import leaves both adapters' files and the public evidence in place.
+            disabled = invoke("check_dossier", dossier_input)
+            self.assertEqual(disabled["stage_usage"]["coverage"]["total_tokens"], "0/4")
+            self.assertTrue(window.is_file())
+            subprocess.run(["rm", "--", str(window)], check=True)
+            self.assertFalse(window.exists())
+            self.assertEqual(alternate.read_bytes(), alternate_before)
+            self.assertEqual(invoke("check_dossier", dossier_input), disabled)
+            missing = invoke("check_dossier", dossier_input, "--codex-window", str(window))
+            self.assertEqual(missing["stage_usage"].pop("codex_import"), "unavailable")
+            self.assertEqual(missing, disabled)
+            local_usage = json.loads(alternate_before)
+            retained = invoke("summarize_metrics", dict(dossier, **local_usage))["stage_usage"]
+            self.assertEqual(retained["rows"][0]["adapter"], "incremental-fixture-v1")
+            self.assertEqual(retained["coverage"]["total_tokens"], "1/4")
+
     def test_installed_closeout_reports_observed_profile_consumption_and_quality(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/metrics/three-tickets-interrupted-reservation-partial-window.json"
         case = json.loads(fixture.read_text())
