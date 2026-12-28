@@ -43,6 +43,16 @@ def event_ids(entry):
     return [str(key) for key in events if type(key) in (str, int)]
 
 
+def linked_groups(links):
+    groups = []
+    for tokens in links:
+        for group in [group for group in groups if group & tokens]:
+            groups.remove(group)
+            tokens |= group
+        groups.append(tokens)
+    return groups
+
+
 def conflicting_ids(entries, originals, normalize, expected_pr):
     """IDs of events whose original snapshots disagree, across shared and merged IDs.
 
@@ -62,14 +72,8 @@ def conflicting_ids(entries, originals, normalize, expected_pr):
         claim_key = (snapshot(item), tuple(pause_ids))
         snapshots[claim_key] = item
         links.append({("id", key) for key in event_ids(item)} | {("snapshot", claim_key)})
-    groups = []
-    for tokens in links:
-        for group in [group for group in groups if group & tokens]:
-            groups.remove(group)
-            tokens |= group
-        groups.append(tokens)
     conflicts = {}
-    for group in groups:
+    for group in linked_groups(links):
         claims = {key[0]: snapshots[key] for kind, key in group if kind == "snapshot"}.values()
         ids = frozenset(value for kind, value in group if kind == "id")
         if any(item.get("conflicting_id") for item in claims) or incompatible_claims(claims, expected_pr):
@@ -101,6 +105,28 @@ def mark_collisions(entries, collisions):
             entry["conflicting_id"] = True
             entry["ambiguous_binding"] = True
             entry["duplicate_ids"] = sorted((group & visible) - set(event_ids({"id": entry.get("id")})))
+
+
+def collapse_pause_replays(entries):
+    """Keep distinct pauses and give explicitly linked copies one measurement."""
+    entries = list(entries)
+    links = ({("index", index)} | {("id", key) for key in event_ids(entry)}
+             for index, entry in enumerate(entries) if entry.get("stage") == "pause")
+    replays, skipped = {}, set()
+    for group in linked_groups(links):
+        indices = {index for kind, index in group if kind == "index"}
+        if len(indices) == 1:
+            continue
+        primary = min(indices)
+        skipped.update(indices - {primary})
+        ids = {key for kind, key in group if kind == "id"}
+        original_ids = set(event_ids({"id": entries[primary].get("id")}))
+        merged = dict(entries[primary], duplicate_ids=sorted(ids - original_ids))
+        for field in ("conflicting_id", "ambiguous_binding"):
+            if any(entries[index].get(field) for index in indices):
+                merged[field] = True
+        replays[primary] = merged
+    return [replays.get(index, entry) for index, entry in enumerate(entries) if index not in skipped]
 
 
 def collapse_collisions(entries):

@@ -9,7 +9,7 @@ import sys
 sys.dont_write_bytecode = True
 from codex_usage import import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
-from stage_usage import (conflicting_ids, event_ids, is_dossier_comment, label, mark_collisions,
+from stage_usage import (collapse_pause_replays, conflicting_ids, event_ids, is_dossier_comment, label, mark_collisions,
                          public_alias, stage_usage, usage_lines)
 
 
@@ -739,6 +739,9 @@ def check_dossier(case, codex_window=None):
     for entry in entries:
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True
+    total_before_pause_replay = len(entries)
+    entries = collapse_pause_replays(entries)
+    deduplicated += total_before_pause_replay - len(entries)
     metered_events = correction_usage_events(entries)
     corrections = select_executed_corrections(entries, expected_pr)
     samples, status = import_window(codex_window, dossier_scope, metered_events, originals)

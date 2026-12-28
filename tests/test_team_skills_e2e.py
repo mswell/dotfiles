@@ -1367,6 +1367,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         pause = {key: review[key] for key in ("author", "spec", "ticket", "pr", "head")}
         pause.update(id="pause-1", stage="pause", attempt=0, reason="private-pause-reason")
         second_pause = dict(pause, id="pause-2")
+        aliased_pause = dict(pause, duplicate_ids=["pause-alias"])
+        alias = dict(pause, id="pause-alias")
         wrong_pause = dict(second_pause, revision="old")
         wrong_review = dict(review, revision="old")
         samples = {
@@ -1387,6 +1389,12 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             ([review, verification, pause, second_pause, dict(pause)], samples, ("2/2", 20, 50, 30)),
             ([review, verification, pause, second_pause, dict(pause, reason="Changed reason")],
              samples, ("1/2", 20, 30, 50)),
+            ([review, verification, alias, aliased_pause], dict(samples, **{"pause-alias": samples["pause-1"]}),
+             ("1/1", 20, 20, 60)),
+            ([review, verification, aliased_pause, alias], dict(samples, **{"pause-alias": samples["pause-2"]}),
+             ("0/1", 20, None, 80)),
+            ([review, verification, pause, dict(pause, evidence="Conflicting evidence")], samples,
+             ("0/1", 20, None, 80)),
             ([review, verification, pause, wrong_pause], dict(samples, **{
                 "pause-2": dict(samples["pause-2"], revision="old"),
             }), ("1/2", 20, 20, 60)),

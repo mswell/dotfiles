@@ -15,7 +15,7 @@ from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correctio
                            correction_usage_events, equivalence_key, merge_correction_outcome_ids,
                            reservation_is_unbound, select_executed_corrections)
 from codex_usage import import_window
-from stage_usage import (NON_EXECUTION_STAGES, conflicting_ids, event_ids, execution_usage,
+from stage_usage import (NON_EXECUTION_STAGES, collapse_pause_replays, conflicting_ids, event_ids, execution_usage,
                          mark_collisions, public_alias, stage_usage, usage_lines)
 
 
@@ -750,7 +750,9 @@ def summarize_metrics(data, codex_window=None):
         if has_passing_initial and not has_nonpassing_initial:
             first_pass_tickets.append(tid)
 
-    metered_events = correction_usage_events(entry for entry in usage_events.values() if in_usage_scope(entry))
+    metered_events = correction_usage_events(
+        collapse_pause_replays(entry for entry in usage_events.values() if in_usage_scope(entry)),
+    )
 
     # Interrupted reservations separated from executed corrections
     interrupted_pairs = sorted(

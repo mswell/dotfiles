@@ -475,6 +475,7 @@ Treat unlabelled intervals as a different clock domain when the input also suppl
 
 Record documented pause bounds using `[["pause",110,140]]` in the local sample bound to the attributable `pause` event ID and its revision.
 Replay the same pause using its original event ID, even when successive pauses have identical reasons on the same revision.
+When the dossier explicitly links copies under different IDs, count one pause and exclude conflicting samples.
 Record only completed, evidenced intervals.
 Explicit pause intervals contribute to `pause_ms` and its own coverage, outside the execution union, while merge intents and unexecuted reservations contribute no intervals.
 Observed execution time merges overlaps across all activities.
