@@ -1244,6 +1244,122 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         report = run("summarize_metrics", dict(reconstructed, local_usage=scoped_usage), expect_unattributed=False)
         self.assertEqual(report["execution_usage"]["total_tokens"], 107)
 
+    def test_installed_timing_distinguishes_observed_work_and_explicit_pauses_on_resume(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review, verification = case["comments"]
+        pause = {key: review[key] for key in ("author", "spec", "ticket", "pr", "head")}
+        pause.update(id="pause-1", stage="pause", attempt=0, reason="Documented pause")
+        reservation = dict(pause, id="reservation", stage="correction_reservation", attempt=1)
+        resumed = dict(verification, id="verify-b2", head="b2", attempt=1)
+        clock = "private-clock-origin"
+
+        def sample(head, spans, source="fixture"):
+            return dict(revision=head, interval_clock=clock, source=source, intervals_ms=spans)
+
+        usage = {
+            review["id"]: sample("b1", [["active", 0, 30], ["ci", 30, 80]]),
+            verification["id"]: sample("b1", [["tool", 70, 100]]),
+            "pause-1": sample("b1", [["pause", 110, 140]], "manual"),
+            "reservation": sample("b1", [["active", 100, 200]], "fixture"),
+            "verify-b2": sample("b2", [["active", 180, 200]]),
+        }
+
+        def run(script, data, *options):
+            path = self.write_json("timing-round.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn(clock, result.stdout)
+            return result.stdout
+
+        def metrics(data, local_usage=usage):
+            return json.loads(run("summarize_metrics", dict(data, local_usage=local_usage), "--json"))
+
+        initial = dict(case, entries=[review, verification])
+        timing = metrics(initial)["execution_usage"]
+        self.assertEqual((timing["observed_ms"], timing["wall_ms"]), (100, 100))
+        self.assertEqual(timing["activity_ms"], {"active": 30, "tool": 30, "ci": 50})
+        self.assertIsNone(timing["pause_ms"])
+        self.assertEqual(timing["unclassified_ms"], 0)
+
+        events = [review, verification, pause, reservation, resumed]
+        replay = [*events, dict(review, id="review-replay"), dict(pause, id="pause-replay")]
+        replay_samples = dict(usage, **{"review-replay": usage[review["id"]], "pause-replay": usage["pause-1"]})
+        direct = dict(case, current_head="b2", entries=replay)
+        dossier = json.loads(run("check_dossier", dict(case, current_head="b2", comments=replay), "--json"))
+        baseline = metrics(dict(case, current_head="b2", entries=events))
+
+        for data in (direct, dossier):
+            with self.subTest(reconstructed=data is dossier):
+                report = metrics(data, replay_samples)
+                timing = report["execution_usage"]
+                self.assertEqual(timing, baseline["execution_usage"])
+                self.assertEqual((timing["wall_ms"], timing["observed_ms"]), (200, 120))
+                self.assertEqual((timing["pause_ms"], timing["unclassified_ms"]), (30, 50))
+                self.assertEqual(timing["activity_ms"], {"active": 50, "tool": 30, "ci": 50})
+                self.assertEqual((timing["executions"], timing["reservations"]), (3, 1))
+                self.assertEqual((timing["interval_coverage"], timing["pause_coverage"]), ("3/3", "1/1"))
+                self.assertEqual(timing["timing_sources"], {"fixture": 3, "manual": 1})
+                self.assertEqual(timing["clock_status"], "shared")
+                self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 0)
+                text_report = run("summarize_metrics", dict(data, local_usage=replay_samples))
+                for item in ("wall_ms 200", "observed_ms 120", "pause_ms 30", "unclassified_ms 50"):
+                    self.assertIn(item, text_report)
+
+    def test_installed_timing_preserves_independent_evidence_with_incompatible_clocks(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review, verification = case["comments"]
+        pause = {key: review[key] for key in ("author", "spec", "ticket", "pr", "head")}
+        pause.update(id="pause", stage="pause", attempt=0)
+        work1 = dict(revision="b1", intervals_ms=[["active", 0, 30]], duration_ms=30)
+        work2 = dict(revision="b1", intervals_ms=[["ci", 70, 100]], duration_ms=30)
+        stopped = dict(revision="b1", intervals_ms=[["pause", 40, 50]])
+        data = dict(case, entries=[review, verification, pause])
+
+        def report(first, second, third):
+            usage = {review["id"]: first, verification["id"]: second, "pause": third}
+            path = self.write_json("clock-round.json", dict(data, local_usage=usage))
+            result = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(path), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for private_clock in ("private-clock-a", "private-clock-b"):
+                self.assertNotIn(private_clock, result.stdout)
+            return json.loads(result.stdout)["execution_usage"]
+
+        first = dict(work1, interval_clock="private-clock-a")
+        second = dict(work2, interval_clock="private-clock-a")
+        separate_pause = dict(stopped, interval_clock="private-clock-b")
+        for label, inputs, expected in [
+            ("legacy", (work1, work2, stopped), ("legacy_assumed_shared", 100, 60, 10, 30)),
+            ("gap", (first, second, {}), ("shared", 100, 60, None, 40)),
+            ("different pause clock", (first, second, separate_pause), ("incompatible", None, 60, 10, None)),
+            ("different work clocks", (first, dict(second, interval_clock="private-clock-b"), separate_pause),
+             ("incompatible", None, None, 10, None)),
+            ("mixed legacy and declared", (work1, second, separate_pause), ("incompatible", None, None, 10, None)),
+            ("work and pause overlap", (first, second, dict(first, intervals_ms=[["pause", 20, 50]])),
+             ("shared", 100, 60, 30, 20)),
+        ]:
+            with self.subTest(label=label):
+                result = report(*inputs)
+                fields = ("clock_status", "wall_ms", "observed_ms", "pause_ms", "unclassified_ms")
+                self.assertEqual(tuple(result[field] for field in fields), expected)
+
+        for work, reason in [
+            (dict(revision="b1", duration_ms=30), "missing_intervals"),
+            (dict(second, interval_clock=None), "invalid_clock"),
+            (dict(second, intervals_ms=[["ci", False, 100]]), "invalid_intervals"),
+            (dict(second, intervals_ms=[["pause", 70, 100]]), "invalid_intervals"),
+            (dict(second, revision="old"), "unverified_revision"),
+        ]:
+            with self.subTest(reason=reason):
+                result = report(first, work, dict(first, intervals_ms=[["pause", 40, 50]]))
+                self.assertEqual((result["observed_ms"], result["pause_ms"]), (30, 10))
+                self.assertIsNone(result["wall_ms"])
+                self.assertIsNone(result["unclassified_ms"])
+                self.assertEqual(result["interval_coverage"], "1/2")
+                self.assertEqual(result["interval_excluded"], {reason: 1})
+
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
         case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))

@@ -1,5 +1,6 @@
 """Project local, per-event measurements without reading or publishing harness logs."""
 
+from collections import Counter
 import json
 import re
 
@@ -7,6 +8,7 @@ import re
 FIELDS = ("ticket", "attempt", "revision", "model", "source", "input_tokens", "cached_input_tokens",
           "output_tokens", "duration_ms", "total_tokens")
 NON_EXECUTION_STAGES = ("pause", "merge_intent", "correction_reservation", "correction_outcome")
+USAGE_SOURCES = ("harness", "manual", "fixture")
 
 
 def label(value):
@@ -205,7 +207,7 @@ def stage_usage(entries, samples, ticket=None, codex_status=None, *, corrections
         record("attempt", attempt, type(attempt) is int and attempt >= 0)
         record("revision", revision, label(revision))
         record("model", sample.get("model"), public_alias(sample.get("model")))
-        record("source", sample.get("source"), sample.get("source") in ("harness", "manual", "fixture"))
+        record("source", sample.get("source"), sample.get("source") in USAGE_SOURCES)
         for field in ("input_tokens", "cached_input_tokens", "output_tokens", "duration_ms"):
             value = sample.get(field)
             record(field, value, type(value) is int and value >= 0)
@@ -250,6 +252,85 @@ def union_ms(intervals):
         total += max(0, stop - max(start, end))
         end = max(end, stop)
     return total
+
+
+def timing_gap(sample, binding_reason, groups):
+    if not sample:
+        return binding_reason
+    if "intervals_ms" not in sample:
+        return "missing_intervals"
+    if "interval_clock" in sample and not label(sample["interval_clock"]):
+        return "invalid_clock"
+    intervals = sample["intervals_ms"]
+    if not isinstance(intervals, list) or not intervals or not all(
+        isinstance(span, list) and len(span) == 3 and isinstance(span[0], str)
+        and span[0] in groups and type(span[1]) is int and type(span[2]) is int
+        and 0 <= span[1] <= span[2] for span in intervals
+    ):
+        return "invalid_intervals"
+    return None
+
+
+def collect_timing(observations, kinds, sources):
+    groups = {kind: [] for kind in kinds}
+    clocks, excluded = set(), Counter()
+    for sample, binding_reason in observations:
+        gap = timing_gap(sample, binding_reason, groups)
+        if gap:
+            excluded[gap] += 1
+            continue
+        clocks.add(sample.get("interval_clock"))
+        source = sample.get("source")
+        if source not in USAGE_SOURCES:
+            source = "unknown"
+        sources[source] += 1
+        for kind, start, end in sample["intervals_ms"]:
+            groups[kind].append((start, end))
+    return groups, clocks, dict(excluded)
+
+
+def timing_usage(entries, runs, samples, observations, ids, invalid):
+    work_observations = list(observations)
+    for index, run in enumerate(runs):
+        if index in invalid:
+            work_observations[index] = {}, "duplicate_id"
+        elif run.get("ambiguous_binding"):
+            work_observations[index] = {}, "ambiguous_binding"
+    pause_events = [entry for entry in entries if entry.get("stage") == "pause"]
+    pause_observations = (
+        ({}, "ambiguous_binding") if entry.get("ambiguous_binding") else measurement(entry, samples, runs, ids)
+        for entry in pause_events
+    )
+    sources = Counter()
+    activities, work_clocks, work_excluded = collect_timing(work_observations, ("active", "tool", "ci"), sources)
+    pauses, pause_clocks, pause_excluded = collect_timing(pause_observations, ("pause",), sources)
+    timed = len(runs) - sum(work_excluded.values())
+    timed_pauses = len(pause_events) - sum(pause_excluded.values())
+
+    clocks = work_clocks | pause_clocks
+    clock_status = {0: "missing", 1: "shared"}.get(len(clocks), "incompatible")
+    if clocks == {None}:
+        clock_status = "legacy_assumed_shared"
+    spans = [span for group in activities.values() for span in group]
+    pause_spans = pauses["pause"]
+    classified = spans + pause_spans
+    wall = None
+    if len(clocks) == 1 and spans and timed == len(runs):
+        wall = max(stop for _, stop in classified) - min(start for start, _ in classified)
+    return {
+        "interval_coverage": f"{timed}/{len(runs)}",
+        "interval_excluded": work_excluded,
+        "pause_coverage": f"{timed_pauses}/{len(pause_events)}",
+        "pause_excluded": pause_excluded,
+        "clock_status": clock_status,
+        "timing_sources": dict(sources),
+        "activity_ms": {kind: union_ms(group) if len(work_clocks) == 1 and group else None
+                        for kind, group in activities.items()},
+        "observed_ms": union_ms(spans) if len(work_clocks) == 1 else None,
+        "pause_ms": union_ms(pause_spans) if len(pause_clocks) == 1 else None,
+        "wall_ms": wall,
+        "unclassified_ms": wall - union_ms(classified) if wall is not None else None,
+    }
 
 
 def execution_usage(entries, samples, corrections):
@@ -358,20 +439,6 @@ def execution_usage(entries, samples, corrections):
     for reason in reasons.values():
         excluded[reason] = excluded.get(reason, 0) + 1
 
-    activities = {"active": [], "tool": [], "ci": []}
-    timed = 0
-    for index, sample in enumerate(measurements):
-        intervals = sample.get("intervals_ms")
-        if index not in invalid and isinstance(intervals, list) and intervals and all(
-            isinstance(span, list) and len(span) == 3 and isinstance(span[0], str)
-            and span[0] in activities and type(span[1]) is int and type(span[2]) is int
-            and 0 <= span[1] <= span[2] for span in intervals
-        ):
-            timed += 1
-            for kind, start, end in intervals:
-                activities[kind].append((start, end))
-
-    spans = [span for group in activities.values() for span in group]
     return {
         "executions": len(runs), "reservations": reservations,
         "total_tokens": tokens if runs and counted == len(runs) else None,
@@ -382,8 +449,5 @@ def execution_usage(entries, samples, corrections):
         "stage_tokens": stage_tokens,
         "excluded": excluded,
         "token_coverage": f"{counted}/{len(runs)}",
-        "interval_coverage": f"{timed}/{len(runs)}",
-        "activity_ms": {key: union_ms(group) if group else None for key, group in activities.items()},
-        "observed_ms": union_ms(spans) if spans else None,
-        "wall_ms": max(stop for _, stop in spans) - min(spans)[0] if spans and timed == len(runs) else None,
+        **timing_usage(entries, runs, samples, observations, ids, invalid),
     }

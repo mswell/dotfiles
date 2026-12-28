@@ -1130,7 +1130,11 @@ def format_human_summary(report):
                  f"counted tokens {runs['counted_tokens']}, by stage {runs['stage_tokens']}, "
                  f"excluded {runs['excluded']}, "
                  f"wall_ms {runs['wall_ms']}, observed_ms {runs['observed_ms']}, "
-                 f"activity_ms {runs['activity_ms']} (coverage {runs['interval_coverage']})")
+                 f"activity_ms {runs['activity_ms']} (coverage {runs['interval_coverage']}, "
+                 f"excluded {runs['interval_excluded']}), "
+                 f"pause_ms {runs['pause_ms']} (coverage {runs['pause_coverage']}, excluded {runs['pause_excluded']}), "
+                 f"unclassified_ms {runs['unclassified_ms']}, clock {runs['clock_status']}, "
+                 f"timing sources {runs['timing_sources']}")
     lines.extend(usage_lines(report["stage_usage"]))
     return "\n".join(lines)
 
