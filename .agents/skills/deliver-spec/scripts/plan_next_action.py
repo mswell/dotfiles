@@ -10,6 +10,8 @@ import sys
 MAX_CORRECTION_ATTEMPTS = 2
 VALID_VERDICTS = ("PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE")
 VALID_CI_STATUSES = ("green", "pending", "failed", "unknown")
+PROFILE_RISK_KINDS = ("reversible_docs", "feature", "sensitive_migration")
+PROFILE_RISK_FLAGS = ("persistence", "permissions", "verifier_change")
 POST_MERGE_PROHIBITED_ACTIONS = (
     "auto_revert",
     "consume_closed_pr_attempts",
@@ -1944,23 +1946,26 @@ def plan_next_action(snapshot):
     )
 
 
+def recommend_profile(kind, discoveries):
+    if kind in ("unknown", "sensitive_migration") or discoveries:
+        return "Rigorous"
+    if kind == "reversible_docs":
+        return "Light"
+    return "Standard"
+
+
 def simulate_profile(snapshot, ticket_id):
     ticket = next((t for t in snapshot["tickets"] if t["id"] == ticket_id), {})
     risk = ticket.get("risk")
     risk = risk if isinstance(risk, dict) else {}
     kind = risk.get("kind")
-    flags = ("persistence", "permissions", "verifier_change")
-    known = (kind in ("reversible_docs", "feature", "sensitive_migration")
-             and set(risk) == {"kind", *flags}
-             and all(isinstance(risk[key], bool) for key in flags))
-    discoveries = [key for key in flags if risk.get(key) is True]
-    reasons = [kind if known else "unknown", *discoveries]
-    if not known or discoveries or kind == "sensitive_migration":
-        profile = "Rigorous"
-    elif kind == "reversible_docs":
-        profile = "Light"
-    else:
-        profile = "Standard"
+    known = (kind in PROFILE_RISK_KINDS
+             and set(risk) == {"kind", *PROFILE_RISK_FLAGS}
+             and all(isinstance(risk[key], bool) for key in PROFILE_RISK_FLAGS))
+    risk_kind = kind if known else "unknown"
+    discoveries = [key for key in PROFILE_RISK_FLAGS if risk.get(key) is True]
+    reasons = [risk_kind, *discoveries]
+    profile = recommend_profile(risk_kind, discoveries)
 
     cost = ticket.get("cost")
     cost = cost if isinstance(cost, dict) else {}

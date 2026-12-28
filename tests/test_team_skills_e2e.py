@@ -435,7 +435,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(compact["output"]["failures"], ["A"])
         self.assertNotIn("original", json.dumps(compact))
         ticket["risk"]["permissions"] = True
-        for result in (run(*options), run()):
+        risk_fallback = run(*options)
+        for result in (risk_fallback, run()):
             self.assertEqual(result["profile"]["effective"], "Standard")
             self.assertTrue(result["profile"]["additional_checks"])
             self.assertEqual(result["output"], baseline["output"])
@@ -473,6 +474,9 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                         dict(effective="Standard", reason="simulation_only", gain=0)):
             with self.subTest(changes=changes):
                 assert_invalid_profile(dict(light, **changes))
+        for changes in (dict(risk=[]), dict(risk=["invalid-risk"]), dict(additional_checks=[])):
+            with self.subTest(fallback_changes=changes):
+                assert_invalid_profile(dict(risk_fallback["profile"], **changes))
         profile_summary = observe(history)
         self.assertEqual(profile_summary["observed"], ["Light", "Standard"])
         self.assertEqual(profile_summary["coverage"]["ratio"], "7/7")
