@@ -131,18 +131,18 @@ def binding_evidence(window, data, entries, originals):
     return candidates, aliases, rivals
 
 
-def dossier_replay_rejections(data, entries, originals):
+def dossier_replay_rejections(data, entries, originals, reported_pr):
     """Retain rejected work bindings without retaining the original review snapshots."""
     rounds = {}
     for entry in entries:
         stage, revision, attempt = entry["stage"], entry.get("head"), entry.get("attempt", 0)
         if stage in NON_EXECUTION_STAGES or not label(revision) or not event_ids(entry):
             continue
-        pr = entry.get("pr") or data.get("pr")
         scope = (data["spec"], data["ticket"], stage, revision, attempt)
         rounds[scope + (None,)] = None
-        # Other explicit PR values have no public per-entry representation.
-        if isinstance(pr, str) and (pr == data.get("pr") or re.fullmatch(r"#?[0-9]+", pr)):
+        # Only repeat a PR already present in the checked report.
+        pr = entry.get("pr") or reported_pr
+        if isinstance(pr, str):
             rounds[scope + (pr,)] = None
 
     rejections = []

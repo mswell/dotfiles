@@ -2041,6 +2041,16 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             check(events, "ambiguous_binding", no_pr_case)
             check(events, "imported", no_pr_case, pr_window)
 
+        # An authorization-only PR that the dossier redacts cannot leak through rejections.
+        private_pr = "https://private.example.invalid/internal/repo/pull/104"
+        private_case = dict(no_pr_case, authorized_scope=dict(case["authorized_scope"], pr=private_pr))
+        scoped_review = {key: value for key, value in review.items() if key != "pr"}
+        scoped_comments = [scoped_review, dict(scoped_review, id=None, executed=False)]
+        archived = run("check_dossier", dict(private_case, comments=scoped_comments), None)
+        self.assertIsNone(archived["pr"])
+        self.assertNotIn(private_pr, json.dumps(archived))
+        check(scoped_comments, "ambiguous_binding", private_case)
+
         # Verification evidence is compared with the same rules as delivery reviews.
         verification = dict(case["comments"][1], id="round-orch")
         verification_window = self.write_json("codex-verification.json", dict(

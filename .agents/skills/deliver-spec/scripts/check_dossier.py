@@ -782,7 +782,7 @@ def check_dossier(case, codex_window=None):
         "stage_usage": stage_usage(metered_events, samples, case.get("ticket"), status,
                                    corrections=corrections.values()),
     }
-    replay_rejections = dossier_replay_rejections(dossier_scope, metered_events, originals)
+    replay_rejections = dossier_replay_rejections(dossier_scope, metered_events, originals, reported_pr)
     if replay_rejections:
         result["codex_replay_rejections"] = replay_rejections
     return result, []
