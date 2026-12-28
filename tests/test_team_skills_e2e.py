@@ -435,7 +435,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(compact["output"]["failures"], ["A"])
         self.assertNotIn("original", json.dumps(compact))
         ticket["risk"]["permissions"] = True
-        for result in (run(*options), run()):
+        risk_fallback = run(*options)
+        for result in (risk_fallback, run()):
             self.assertEqual(result["profile"]["effective"], "Standard")
             self.assertTrue(result["profile"]["additional_checks"])
             self.assertEqual(result["output"], baseline["output"])
@@ -443,18 +444,118 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(run("--light")["profile"]["effective"], "Standard")
         self.assertEqual(run()["profile"]["reason"], "disabled")
         self.assertEqual(len(history.read_text().splitlines()), 7)
+        metrics = self.write_json("profile-metrics.json", dict(spec=snapshot["spec"]))
+
+        def observe(profile_history):
+            report = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(metrics),
+                                        "--profile-history", str(profile_history), "--json")
+            self.assertEqual(report.returncode, 0, report.stderr)
+            return json.loads(report.stdout)["effective_profile"]
+
+        invalid_history = self.consumer / "invalid-profiles.jsonl"
+
+        def assert_invalid_profile(record):
+            invalid_history.write_text(json.dumps(record) + "\n")
+            summary = observe(invalid_history)
+            self.assertEqual(summary["status"], "invalid_records")
+            self.assertEqual(summary["observed"], [])
+            self.assertEqual(summary["coverage"]["ratio"], "0/1")
+
+        light = compact["profile"]
+        for changes in (dict(scope=dict(light["scope"], population="fixture")),
+                        dict(gain=-1), dict(gain=0), dict(gain=float("inf")), dict(gain=10**400),
+                        dict(repetitions=1),
+                        dict(risk=["reversible_docs", "permissions"]),
+                        dict(additional_checks=["extend negative controls"]),
+                        dict(evidence_sha256="invalid-digest"), dict(metric="invalid-metric"),
+                        dict(effective="Standard", reason="no_gain"),
+                        dict(effective="Standard", reason="rejected"),
+                        dict(effective="Standard", reason="insufficient"),
+                        dict(effective="Standard", reason="simulation_only", gain=0)):
+            with self.subTest(changes=changes):
+                assert_invalid_profile(dict(light, **changes))
+        real_fallback = risk_fallback["profile"]
+        for changes in (dict(risk=[]), dict(risk=["invalid-risk"]), dict(additional_checks=[]),
+                        dict(additional_checks=real_fallback["additional_checks"][:1]),
+                        dict(additional_checks=["invalid-check"]), dict(ticket=None)):
+            with self.subTest(fallback_changes=changes):
+                assert_invalid_profile(dict(real_fallback, **changes))
+        profile_summary = observe(history)
+        self.assertEqual(profile_summary["observed"], ["Light", "Standard"])
+        self.assertEqual(profile_summary["coverage"]["ratio"], "7/7")
         for key, value in [("source", "simulation"), ("population", "fixture"), ("risk", "feature"),
                            ("journey", "other"), ("revision", "stale"), ("environment", "other")]:
             original = plan[key]
             plan[key] = value
-            self.assertEqual(run(*reviewed())["profile"]["effective"], "Standard", key)
+            fallback = run(*reviewed())["profile"]
+            self.assertEqual(fallback["effective"], "Standard", key)
+            if key == "source":
+                self.assertEqual(fallback["reason"], "simulation_only")
+            elif key == "population":
+                self.assertEqual(fallback["reason"], "scope_mismatch")
+                with self.subTest(reason=fallback["reason"]):
+                    assert_invalid_profile(dict(fallback, evidence_sha256=None))
             plan[key] = original
         runs[-1]["duration_s"] = 6
         self.assertEqual(run(*reviewed())["profile"]["effective"], "Standard")
         runs[-1]["duration_s"] = 3
         runs[-1]["outcomes"]["fixed-a"] = "PASS"
         self.assertEqual(run(*reviewed())["profile"]["effective"], "Standard")
-        self.assertEqual(run(*options)["profile"]["reason"], "unreviewed_evidence")
+        unreviewed = run(*options)["profile"]
+        self.assertEqual(unreviewed["reason"], "unreviewed_evidence")
+        unreviewed.pop("evidence_sha256")
+        with self.subTest(reason=unreviewed["reason"]):
+            assert_invalid_profile(unreviewed)
+
+        missing = run("--light", "--evidence", str(self.consumer / "missing.json"))["profile"]
+        self.assertEqual(missing["reason"], "invalid_evidence")
+        self.assertNotIn("evidence_sha256", missing)
+        plan["repetitions"] = 0
+        malformed = run(*reviewed())["profile"]
+        self.assertEqual(malformed["reason"], "invalid_evidence")
+        self.assertIn("evidence_sha256", malformed)
+
+        plan["repetitions"] = 1
+        runs[:] = [observation for observation in runs if observation["repeat"] == 1]
+        fallback = run(*reviewed())["profile"]
+        self.assertEqual((fallback["effective"], fallback["reason"], fallback["gain"]),
+                         ("Standard", "insufficient", 1))
+
+        profile_summary = observe(history)
+        records = len(history.read_text().splitlines())
+        self.assertEqual(profile_summary["coverage"]["ratio"], f"{records}/{records}")
+
+    def test_installed_closeout_counts_profile_on_pause_with_unknown_head(self):
+        gh = SimulatedGitHub()
+        gh.open_pr("#201", "#301", "")
+        snapshot = self.write_json("paused-snapshot.json", gh.snapshot())
+        suite = self.write_json("suite.json", dict(expected=0, state="complete", cases=[]))
+        history = self.consumer / "paused-history.jsonl"
+        profile = self.run_installed("deliver-spec", "scripts/run_profile.py", str(snapshot),
+                                     str(suite), str(history))
+        self.assertEqual(profile.returncode, 0, profile.stderr)
+        result = json.loads(profile.stdout)
+        self.assertEqual(result["decision"]["action"], "pause")
+        self.assertEqual(result["profile"]["head"], "")
+        metrics = self.write_json("metrics.json", dict(spec=gh.snapshot()["spec"]))
+
+        def observe():
+            report = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(metrics), "--json",
+                                        "--profile-history", str(history))
+            self.assertEqual(report.returncode, 0, report.stderr)
+            return json.loads(report.stdout)["effective_profile"]
+
+        observed = observe()
+        self.assertEqual(observed["observed"], ["Standard"])
+        self.assertEqual(observed["coverage"]["ratio"], "1/1")
+        with history.open("a", encoding="utf-8") as log:
+            impossible = dict(result["profile"], requested="Light", reason="invented")
+            log.write(json.dumps(impossible) + "\n")
+            incomplete = dict(impossible, reason="simulation_only", ticket=None)
+            log.write(json.dumps(incomplete) + "\n")
+        partial = observe()
+        self.assertEqual(partial["observed"], ["Standard"])
+        self.assertEqual(partial["coverage"]["ratio"], "1/3")
 
     def test_installed_profile_simulation(self):
         gh = SimulatedGitHub()
@@ -1702,6 +1803,108 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             _, filtered, _, _ = replay({"local_usage": {"123": dict(sample, model=private)}})
             self.assertNotIn(private, json.dumps(filtered))
             self.assertEqual(filtered["rows"][0]["unknown"]["model"], "invalid")
+
+    def test_installed_closeout_reports_observed_profile_consumption_and_quality(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/metrics/three-tickets-interrupted-reservation-partial-window.json"
+        case = json.loads(fixture.read_text())
+        first, second, failed, reservation, _ = case["entries"]
+        failed["revision"] = reservation["revision"] = "a92"
+        reservation.update(executed=True, resulting_head="b92")
+        retry = dict(failed, id="retry", revision="b92", attempt=1, verdict="INCONCLUSIVE")
+        case["entries"].extend([retry, dict(retry)])
+        case["local_usage"] = {
+            event["id"]: dict(revision=event["revision"], input_tokens=8, cached_input_tokens=4,
+                              output_tokens=2, intervals_ms=[["active", index * 5, index * 5 + 10]])
+            for index, event in enumerate([first, second, failed, reservation, retry])
+        }
+        case["local_findings"] = {failed["id"]: [
+            dict(id="D1", kind="confirmed_defect", sequence=1, journey_id="J1",
+                 revision=failed["revision"], impact="high", evidence="verify-pr-replay")
+        ]}
+        accepted = dict(id="r1", spec="#88", accepted=True, cost=dict(value=8, unit="USD"))
+        unsuccessful = dict(id="r2", spec="#88", accepted=False, cost=dict(value=2, unit="USD"))
+        case["local_cohort"] = [accepted, unsuccessful, accepted]
+        path = self.write_json("closeout.json", case)
+
+        gh = SimulatedGitHub(spec_id="#88")
+        gh.open_pr("#201", "#301", "rev")
+        snapshot = self.write_json("snapshot.json", gh.snapshot())
+        suite = self.write_json("suite.json", dict(expected=0, state="complete", cases=[]))
+        history = self.consumer / "private-profile-history.jsonl"
+        profile = self.run_installed("deliver-spec", "scripts/run_profile.py", str(snapshot),
+                                     str(suite), str(history), "--light")
+        self.assertEqual(profile.returncode, 0, profile.stderr)
+        observed = json.loads(profile.stdout)
+        self.assertEqual(observed["decision"], self.plan_next(gh, "baseline.json"))
+        self.assertEqual(observed["profile"]["requested"], "Light")
+        self.assertEqual(observed["profile"]["effective"], "Standard")
+        source = observed["profile"]
+        with history.open("a", encoding="utf-8") as log:
+            for record in (dict(source, spec="#99", effective="Light"),
+                           dict(source, spec=" #88 ", ticket=" #201 "),
+                           dict(source, effective="private-profile-label"),
+                           dict(spec="#88", effective="Light"),
+                           dict(source, attempts_used=False, effective="Light"),
+                           dict(source, effective="Light", reason="reviewed_compact_gain"),
+                           dict(source, requested="Standard", reason="reviewed_compact_gain")):
+                log.write(json.dumps(record) + "\n")
+
+        def closeout(*options, use_history=True):
+            if use_history:
+                options += ("--profile-history", str(history))
+            result = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(path), *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("private-profile", result.stdout + result.stderr)
+            return result.stdout
+
+        history_before = history.read_bytes()
+        report = json.loads(closeout("--json"))
+        self.assertEqual(history.read_bytes(), history_before)
+        self.assertEqual(report["effective_profile"]["status"], "partial")
+        self.assertEqual(report["effective_profile"]["observed"], ["Standard"])
+        self.assertEqual(report["effective_profile"]["coverage"]["ratio"], "2/7")
+        self.assertEqual(report["comparison"], dict(status="descriptive", authorizes_adaptation=False))
+        usage = report["execution_usage"]
+        self.assertEqual((usage["total_tokens"], usage["token_coverage"]), (50, "5/5"))
+        self.assertEqual((usage["wall_ms"], usage["observed_ms"], usage["interval_coverage"]), (30, 30, "5/5"))
+        outcome = report["delivery_outcome"]
+        self.assertEqual(outcome["first_pass_acceptance"]["ratio"], "2/3")
+        self.assertEqual(outcome["executed_corrections"]["ratio"], "1/3")
+        self.assertEqual(outcome["inconclusive_verdicts"]["ratio"], "1/4")
+        self.assertEqual(report["finding_attribution"]["first_detections"], {"verification": 1})
+        self.assertIsNone(report["post_acceptance_effect"]["escape_rate"]["rate"])
+        self.assertEqual(report["post_acceptance_effect"]["follow_up_status"], "partial_window_only")
+        cost = report["cost_per_accepted_spec"]
+        self.assertEqual((cost["value"], cost["unit"], cost["denominator"]), (10, "USD", 1))
+
+        self.write_json(path.name, dict(case, ticket="#201"))
+        scoped = json.loads(closeout("--json"))["effective_profile"]
+        self.assertEqual(scoped["observed"], ["Standard"])
+        self.assertEqual(scoped["coverage"]["ratio"], "2/7")
+        self.write_json(path.name, case)
+
+        human = closeout()
+        for phrase in ("Effective profiles observed: Standard", "descriptive",
+                       "10 USD", "tree tokens 50", "wall_ms 30", "First-pass acceptance: 2/3",
+                       "Executed corrections: 1/3", "Inconclusive verdicts: 1/4", "D1 first detected",
+                       "Escape rate: pending"):
+            self.assertIn(phrase, human)
+        for cohort, reason in [
+            ([accepted, dict(unsuccessful, cost=None)], "incomplete_cost"),
+            ([accepted, dict(unsuccessful, cost=dict(value=2, unit="EUR"))], "mixed_units"),
+            ([unsuccessful], "zero_denominator"),
+        ]:
+            self.write_json(path.name, dict(case, local_cohort=cohort))
+            result = json.loads(closeout("--json", use_history=False))
+            self.assertEqual(result["effective_profile"]["status"], "not_supplied")
+            self.assertEqual(result["cost_per_accepted_spec"]["reason"], reason)
+            self.assertIsNone(result["cost_per_accepted_spec"]["value"])
+            self.assertEqual(result["delivery_outcome"], outcome)
+
+        history.unlink()
+        missing = json.loads(closeout("--json"))
+        self.assertEqual(missing["effective_profile"]["status"], "unavailable")
+        self.assertEqual(missing["comparison"], report["comparison"])
 
     @patch.dict("os.environ", {"PATH": ""})
     def test_installed_reports_accept_incremental_producer_without_codex(self):

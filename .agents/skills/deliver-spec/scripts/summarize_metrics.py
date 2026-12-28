@@ -15,8 +15,10 @@ from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correctio
                            correction_usage_events, equivalence_key, merge_correction_outcome_ids,
                            reservation_is_unbound, select_executed_corrections)
 from codex_usage import import_window
+from plan_next_action import PROFILE_RISK_FLAGS, PROFILE_RISK_KINDS, RIGOROUS_PROFILE_CHECKS, recommend_profile
 from stage_usage import (NON_EXECUTION_STAGES, collapse_pause_replays, conflicting_ids, event_ids, execution_usage,
                          mark_collisions, prefer_identified_work_binding, public_alias, stage_usage, usage_lines)
+from summarize_tool import unique_fields
 
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
@@ -507,7 +509,129 @@ def bind_correction(raw, entry, data, attempts):
         attempts.setdefault((ticket, attempt), []).append((entry, raw.get("input_head")))
 
 
-def summarize_metrics(data, codex_window=None):
+def valid_profile_record(row):
+    requested, effective, reason = row.get("requested"), row.get("effective"), row.get("reason")
+    attempts = row.get("attempts_used")
+    if ("head" not in row or (row["head"] is not None and not isinstance(row["head"], str))
+            or type(attempts) is not int or not 0 <= attempts <= MAX_CORRECTION_ATTEMPTS):
+        return False
+    for field in ("risk", "additional_checks"):
+        notes = row.get(field)
+        if not isinstance(notes, list) or not all(map(is_nonempty_str, notes)):
+            return False
+    if not row["risk"]:
+        return False
+    kind, *discoveries = row["risk"]
+    if (kind not in (*PROFILE_RISK_KINDS, "unknown")
+            or discoveries != [flag for flag in PROFILE_RISK_FLAGS if flag in discoveries]):
+        return False
+    if row["ticket"] is None and (row["risk"] != ["unknown"] or attempts != 0):
+        return False
+    recommended = recommend_profile(kind, discoveries)
+    expected_checks = list(RIGOROUS_PROFILE_CHECKS) if recommended == "Rigorous" else []
+    if row["additional_checks"] != expected_checks:
+        return False
+
+    has_comparison = bool({"scope", "metric", "repetitions", "gain"}.intersection(row))
+    has_digest = "evidence_sha256" in row
+    digest = row.get("evidence_sha256")
+    valid_digest = isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+    plain_record = not (has_comparison or has_digest)
+    if requested == "Standard":
+        return effective == "Standard" and reason == "disabled" and plain_record
+    if requested != "Light":
+        return False
+
+    if effective == "Standard":
+        if reason == "risk":
+            return plain_record and recommended != "Light"
+        if recommended != "Light":
+            return False
+        if reason == "insufficient_evidence":
+            return plain_record
+        if reason in ("unreviewed_evidence", "scope_mismatch"):
+            return not has_comparison and valid_digest
+        if reason == "invalid_evidence":
+            return not has_comparison and (not has_digest or valid_digest)
+        if reason not in ("rejected", "insufficient", "no_gain", "simulation_only"):
+            return False
+    elif effective != "Light" or reason != "reviewed_compact_gain":
+        return False
+
+    # Check the runner's recorded outcome without replaying its evidence or approval.
+    scope = row.get("scope")
+    gain, repetitions = row.get("gain"), row.get("repetitions")
+    scope_fields = {"environment", "inputs", "references", "journey", "population"}
+    if not (recommended == "Light" and is_nonempty_str(row["ticket"]) and is_nonempty_str(row["head"])
+            and valid_digest
+            and isinstance(scope, dict) and set(scope) == scope_fields
+            and all(map(is_nonempty_str, scope.values())) and scope["population"] == "live"
+            and row.get("metric") in ("cost", "duration_s")
+            and type(repetitions) is int and repetitions > 0 and "gain" in row):
+        return False
+
+    try:
+        finite_gain = is_number(gain)
+    except OverflowError:
+        return False
+    positive_gain = finite_gain and gain > 0
+    if effective == "Light":
+        return positive_gain and repetitions >= 2
+    if reason == "no_gain":
+        return finite_gain and gain <= 0
+    if reason == "simulation_only":
+        return positive_gain
+    # An insufficient comparison can have positive gain from one measured pair.
+    return gain is None or (reason == "insufficient" and positive_gain and repetitions == 1)
+
+
+def effective_profiles(path, spec, ticket):
+    result = dict(status="not_supplied", observed=[], coverage=make_coverage(0, 0))
+    if path is None:
+        return result
+
+    try:
+        if not path.is_file():
+            return dict(result, status="unavailable")
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return dict(result, status="unavailable")
+
+    observed = set()
+    valid = invalid = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line, object_pairs_hook=unique_fields)
+        except (ValueError, RecursionError):
+            invalid += 1
+            continue
+        if not isinstance(row, dict) or not is_nonempty_str(row.get("spec")):
+            invalid += 1
+            continue
+        if as_clean_str(row["spec"]) != spec:
+            continue
+        if "ticket" not in row or (row["ticket"] is not None and not is_nonempty_str(row["ticket"])):
+            invalid += 1
+            continue
+        if ticket and as_clean_str(row["ticket"]) != ticket:
+            continue
+        if not valid_profile_record(row):
+            invalid += 1
+            continue
+        observed.add(row["effective"])
+        valid += 1
+
+    status = "not_observed"
+    if valid:
+        status = "partial" if invalid else "observed"
+    elif invalid:
+        status = "invalid_records"
+    return dict(status=status, observed=sorted(observed), coverage=make_coverage(valid, valid + invalid))
+
+
+def summarize_metrics(data, codex_window=None, profile_history=None):
     if not isinstance(data, dict):
         raise ValueError("Input must be a JSON object")
 
@@ -1071,6 +1195,8 @@ def summarize_metrics(data, codex_window=None):
             "regression_events_unique": len(all_regressions),
             "regression_duplicates_removed": regression_duplicates_removed,
         },
+        "effective_profile": effective_profiles(profile_history, spec, as_clean_str(data.get("ticket"))),
+        "comparison": {"status": "descriptive", "authorizes_adaptation": False},
         "delivery_outcome": delivery_outcome,
         "cost_per_accepted_spec": cohort_cost(data.get("local_cohort"), window),
         "finding_attribution": finding_attribution(finding_entries, data.get("local_findings"), all_regressions),
@@ -1084,8 +1210,15 @@ def summarize_metrics(data, codex_window=None):
 def format_human_summary(report):
     delivery = report["delivery_outcome"]
     post = report["post_acceptance_effect"]
+    escape = post["escape_rate"]
+    rate = escape["ratio"] if escape["rate"] is not None else f"pending ({escape['reason']})"
+    profile = report["effective_profile"]
+    observed_profiles = ", ".join(profile["observed"]) or "unknown"
     lines = [
         f"Spec: {report['spec']} (mode: {report['mode']}, scope: {report['sharing']['scope']})",
+        f"Effective profiles observed: {observed_profiles} "
+        f"(status: {profile['status']}, profile history coverage: {profile['coverage']['ratio']})",
+        "Comparison: descriptive (adaptation authorization: none)",
         "",
         "Delivery Outcome:",
         f"  First-pass acceptance: {delivery['first_pass_acceptance']['ratio']} (status: {delivery['first_pass_acceptance']['status']}, coverage: {delivery['first_pass_acceptance']['coverage']['ratio']})",
@@ -1106,7 +1239,7 @@ def format_human_summary(report):
         "",
         "Post-Acceptance Effect:",
         f"  Follow-up status: {post['follow_up_status']} (completed windows: {post['completed_windows_count']}, excluded partial windows: {post['excluded_partial_windows']})",
-        f"  Escape rate: {post['escape_rate']['ratio']} (status: {post['escape_rate']['status']})",
+        f"  Escape rate: {rate} (status: {escape['status']}, coverage: {escape['coverage']['ratio']})",
         f"  Linked/observed regressions: {len(post['regressions'])}",
     ]
     cost = report["cost_per_accepted_spec"]
@@ -1149,6 +1282,7 @@ def main(argv=None):
     parser.add_argument("input_path", help="Path to JSON metrics/dossier input file")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     parser.add_argument("--codex-window", help="Read a private Codex metadata window locally")
+    parser.add_argument("--profile-history", type=Path, help="Read the private profile runner history for this round")
     args = parser.parse_args(argv)
 
     path = Path(args.input_path)
@@ -1163,7 +1297,7 @@ def main(argv=None):
         return 1
 
     try:
-        report = summarize_metrics(data, args.codex_window)
+        report = summarize_metrics(data, args.codex_window, args.profile_history)
     except ValueError as exc:
         print(f"Error: invalid metrics input: {exc}", file=sys.stderr)
         return 1
