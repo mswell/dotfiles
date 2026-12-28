@@ -7,7 +7,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
-from codex_usage import dossier_replay_conflicts, import_window
+from codex_usage import dossier_replay_rejections, import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
 from stage_usage import (collapse_pause_replays, conflicting_ids, event_ids, is_dossier_comment, label,
                          mark_collisions, pause_replay_ids, prefer_identified_work_binding, public_alias,
@@ -782,9 +782,9 @@ def check_dossier(case, codex_window=None):
         "stage_usage": stage_usage(metered_events, samples, case.get("ticket"), status,
                                    corrections=corrections.values()),
     }
-    replay_conflicts = dossier_replay_conflicts(dossier_scope, metered_events, originals)
-    if replay_conflicts:
-        result["codex_replay_conflicts"] = replay_conflicts
+    replay_rejections = dossier_replay_rejections(dossier_scope, metered_events, originals)
+    if replay_rejections:
+        result["codex_replay_rejections"] = replay_rejections
     return result, []
 
 

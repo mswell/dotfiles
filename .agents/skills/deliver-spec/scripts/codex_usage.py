@@ -46,6 +46,12 @@ def matches_binding(item, entry, data, window):
             and type(attempt) is int and attempt == window["attempt"])
 
 
+def originals_match_binding(entry, data, window, originals):
+    aliases = set(event_ids(entry))
+    return all(matches_binding(item, entry, data, window) for item in originals
+               if aliases.intersection(event_ids(item)))
+
+
 def work_snapshot(item):
     """Compare execution evidence independently of IDs and equivalent revision fields."""
     snapshot = {key: value for key, value in item.items() if key not in ("id", "duplicate_ids")}
@@ -74,10 +80,8 @@ def bind(window, key, data, entries, originals, samples):
                 or type(window["attempt"]) is not int or window["attempt"] != attempt):
             return None, reason
         # Attribution filters and restart deduplication may hide conflicting claims.
-        aliases = set(event_ids(entry))
-        for item in originals:
-            if aliases.intersection(event_ids(item)) and not matches_binding(item, entry, data, window):
-                return None, reason
+        if not originals_match_binding(entry, data, window, originals):
+            return None, reason
         if any(alias in samples for alias in event_ids(entry)):
             return None, "manual_conflict"
         reason = "invalid_bounds"
@@ -127,8 +131,8 @@ def binding_evidence(window, data, entries, originals):
     return candidates, aliases, rivals
 
 
-def dossier_replay_conflicts(data, entries, originals):
-    """Retain round conflicts without retaining the original review snapshots."""
+def dossier_replay_rejections(data, entries, originals):
+    """Retain rejected work bindings without retaining the original review snapshots."""
     rounds = {}
     for entry in entries:
         stage, revision, attempt = entry["stage"], entry.get("head"), entry.get("attempt", 0)
@@ -141,13 +145,15 @@ def dossier_replay_conflicts(data, entries, originals):
         if isinstance(pr, str) and (pr == data.get("pr") or re.fullmatch(r"#?[0-9]+", pr)):
             rounds[scope + (pr,)] = None
 
-    conflicts = []
+    rejections = []
     for scope in rounds:
         round_scope = dict(zip(REPLAY_SCOPE_FIELDS, scope))
         candidates, aliases, rivals = binding_evidence(round_scope, data, entries, originals)
         if len(candidates) > 1 or (aliases and rivals):
-            conflicts.append(round_scope)
-    return conflicts
+            rejections.append(dict(round_scope, status="ambiguous_binding"))
+        elif aliases and not originals_match_binding(candidates[0], data, round_scope, originals):
+            rejections.append(dict(round_scope, status="unverified_binding"))
+    return rejections
 
 
 def bind_bounds(window, data, entries, originals, samples):
@@ -222,9 +228,9 @@ def bind_bounds(window, data, entries, originals, samples):
             groups.setdefault(json.dumps([item[field] for field in KEY_FIELDS]), []).append(
                 (dict(item, start=None, end=None, records=[], stream=None), "invalid_bounds"))
 
-    replay_conflicts = data.get("codex_replay_conflicts")
-    if not isinstance(replay_conflicts, list):
-        replay_conflicts = []
+    replay_rejections = data.get("codex_replay_rejections")
+    if not isinstance(replay_rejections, list):
+        replay_rejections = []
     report = []
     for copies in groups.values():
         window = copies[0][0]
@@ -245,7 +251,7 @@ def bind_bounds(window, data, entries, originals, samples):
 
         candidates, aliases, rivals = binding_evidence(window, data, entries, originals)
         replay_scope = {field: window.get(field) for field in REPLAY_SCOPE_FIELDS}
-        reconstructed_conflict = replay_scope in replay_conflicts
+        reconstructed_conflict = dict(replay_scope, status="ambiguous_binding") in replay_rejections
         problems = [problem for _, problem in copies if problem]
         if any(problem != "overlapping_bounds" for problem in problems):
             row["status"] = min(problem for problem in problems if problem != "overlapping_bounds")
@@ -260,6 +266,8 @@ def bind_bounds(window, data, entries, originals, samples):
         elif (len(candidates) > 1 or rivals or reconstructed_conflict
               or candidates[0].get("ambiguous_binding") or not aliases):
             row["status"] = "ambiguous_binding"
+        elif dict(replay_scope, status="unverified_binding") in replay_rejections:
+            row["status"] = "unverified_binding"
         else:
             key = event_ids(candidates[0])[0]
             sample, row["status"] = bind(closed[0], key, data, entries, originals, samples)

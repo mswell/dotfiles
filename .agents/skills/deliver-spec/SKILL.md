@@ -452,7 +452,7 @@ Each report binds a bound of its own spec (and ticket, for a single-ticket repor
 Identical copies of a bound or stream count once, so replaying after an interruption never adds usage.
 Only imported bounds contribute tokens.
 An equivalent work replay without a usable event ID can share the confirmed event, while contradictory evidence for the same round keeps the bound ambiguous.
-The checked dossier retains the scope of conflicting Codex work replays in `codex_replay_conflicts` so rebuilding metrics reaches the same decision even if the original comments or a previous import are unavailable.
+The checked dossier records the scope and status of rejected Codex work bindings in `codex_replay_rejections` so rebuilding metrics can preserve those decisions without the original comments or a previous import.
 
 For the local metrics command, add optional `local_cohort` alongside `window` and `local_usage`.
 Supply the complete list of rounds for that window, including failures, each with a stable unique round ID, canonical spec, explicit final acceptance and measured whole-round cost including descendants.

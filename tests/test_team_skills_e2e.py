@@ -2020,6 +2020,13 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                 check([event, review], status)
                 check([review, event], status)
 
+        # Unlike a blank revision on the ID-less replay, a blank revision on the
+        # identified record cannot verify that source's claim to the bound.
+        for revision in (None, ""):
+            identified = dict(review, revision=revision)
+            for events in ([missing, identified], [identified, missing]):
+                check(events, "unverified_binding")
+
         # A raw claim to the bound revision still competes after its head is normalized.
         contradictory = dict(review, id=None, head="old", revision="b1")
         for events in ([contradictory, review], [review, contradictory]):
