@@ -531,19 +531,29 @@ def valid_profile_record(row):
     elif effective != "Light" or reason != "reviewed_compact_gain":
         return False
 
-    # These records describe a completed comparison. Its evidence and decisions remain with the runner.
+    # Check the runner's recorded outcome without replaying its evidence or approval.
     scope, digest = row.get("scope"), row.get("evidence_sha256")
     gain, repetitions = row.get("gain"), row.get("repetitions")
     scope_fields = {"environment", "inputs", "references", "journey", "population"}
     finite_gain = type(gain) in (int, float) and -math.inf < gain < math.inf
-    return (is_nonempty_str(row["ticket"]) and is_nonempty_str(row["head"])
+    if not (is_nonempty_str(row["ticket"]) and is_nonempty_str(row["head"])
             and isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
             and isinstance(scope, dict) and set(scope) == scope_fields
-            and all(map(is_nonempty_str, scope.values()))
+            and all(map(is_nonempty_str, scope.values())) and scope["population"] == "live"
+            and row["risk"] == ["reversible_docs"] and not row["additional_checks"]
             and row.get("metric") in ("cost", "duration_s")
-            and type(repetitions) is int and repetitions > 0
-            and "gain" in row and (gain is None or finite_gain)
-            and (effective == "Standard" or finite_gain))
+            and type(repetitions) is int and repetitions > 0 and "gain" in row):
+        return False
+
+    positive_gain = finite_gain and gain > 0
+    if effective == "Light":
+        return positive_gain and repetitions >= 2
+    if reason == "no_gain":
+        return finite_gain and gain <= 0
+    if reason == "simulation_only":
+        return positive_gain
+    # An insufficient comparison can have positive gain from one measured pair.
+    return gain is None or (reason == "insufficient" and positive_gain and repetitions == 1)
 
 
 def effective_profiles(path, spec, ticket):

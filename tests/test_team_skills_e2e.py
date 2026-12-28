@@ -444,10 +444,31 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(run()["profile"]["reason"], "disabled")
         self.assertEqual(len(history.read_text().splitlines()), 7)
         metrics = self.write_json("profile-metrics.json", dict(spec=snapshot["spec"], ticket=ticket["id"]))
-        report = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(metrics),
-                                    "--profile-history", str(history), "--json")
-        self.assertEqual(report.returncode, 0, report.stderr)
-        profile_summary = json.loads(report.stdout)["effective_profile"]
+
+        def observe(profile_history):
+            report = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(metrics),
+                                        "--profile-history", str(profile_history), "--json")
+            self.assertEqual(report.returncode, 0, report.stderr)
+            return json.loads(report.stdout)["effective_profile"]
+
+        invalid_history = self.consumer / "invalid-profiles.jsonl"
+        light = compact["profile"]
+        for changes in (dict(scope=dict(light["scope"], population="fixture")),
+                        dict(gain=-1), dict(gain=0), dict(gain=float("inf")), dict(repetitions=1),
+                        dict(risk=["reversible_docs", "permissions"]),
+                        dict(additional_checks=["extend negative controls"]),
+                        dict(evidence_sha256="invalid-digest"), dict(metric="invalid-metric"),
+                        dict(effective="Standard", reason="no_gain"),
+                        dict(effective="Standard", reason="rejected"),
+                        dict(effective="Standard", reason="insufficient"),
+                        dict(effective="Standard", reason="simulation_only", gain=0)):
+            with self.subTest(changes=changes):
+                invalid_history.write_text(json.dumps(dict(light, **changes)) + "\n")
+                summary = observe(invalid_history)
+                self.assertEqual(summary["status"], "invalid_records")
+                self.assertEqual(summary["observed"], [])
+                self.assertEqual(summary["coverage"]["ratio"], "0/1")
+        profile_summary = observe(history)
         self.assertEqual(profile_summary["observed"], ["Light", "Standard"])
         self.assertEqual(profile_summary["coverage"]["ratio"], "7/7")
         for key, value in [("source", "simulation"), ("population", "fixture"), ("risk", "feature"),
@@ -466,10 +487,13 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(run(*reviewed())["profile"]["effective"], "Standard")
         self.assertEqual(run(*options)["profile"]["reason"], "unreviewed_evidence")
 
-        report = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(metrics),
-                                    "--profile-history", str(history), "--json")
-        self.assertEqual(report.returncode, 0, report.stderr)
-        profile_summary = json.loads(report.stdout)["effective_profile"]
+        plan["repetitions"] = 1
+        runs[:] = [observation for observation in runs if observation["repeat"] == 1]
+        fallback = run(*reviewed())["profile"]
+        self.assertEqual((fallback["effective"], fallback["reason"], fallback["gain"]),
+                         ("Standard", "insufficient", 1))
+
+        profile_summary = observe(history)
         records = len(history.read_text().splitlines())
         self.assertEqual(profile_summary["coverage"]["ratio"], f"{records}/{records}")
 
