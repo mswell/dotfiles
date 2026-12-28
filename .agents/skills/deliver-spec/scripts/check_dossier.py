@@ -330,6 +330,8 @@ def normalize_other_stage(comment, loc, current_head, errors):
     if stage not in VALID_STAGES:
         errors.append(f"{loc}.stage: expected one of {VALID_STAGES}")
     head = correction_head(comment) if stage in CORRECTION_STAGES else comment.get("head")
+    if stage == "pause" and head in (None, "") and is_revision_label(comment.get("revision")):
+        head = comment["revision"]
     entry = {
         "id": comment.get("id"),
         "stage": stage,

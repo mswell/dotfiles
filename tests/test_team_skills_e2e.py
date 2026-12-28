@@ -1369,6 +1369,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         second_pause = dict(pause, id="pause-2")
         aliased_pause = dict(pause, duplicate_ids=["pause-alias"])
         alias = dict(pause, id="pause-alias")
+        revision_only_pause = dict(pause, revision=pause["head"])
+        revision_only_pause.pop("head")
         wrong_pause = dict(second_pause, revision="old")
         wrong_review = dict(review, revision="old")
         samples = {
@@ -1398,6 +1400,11 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             ([dict(review, revision=None), verification, dict(pause, revision=None)], samples,
              ("1/1", 20, 20, 60)),
             ([dict(review, revision=""), verification, dict(pause, revision="")], samples,
+             ("1/1", 20, 20, 60)),
+            ([review, verification, revision_only_pause], samples, ("1/1", 20, 20, 60)),
+            ([review, verification, revision_only_pause, dict(pause, revision=None)], samples,
+             ("1/1", 20, 20, 60)),
+            ([review, verification, dict(aliased_pause, revision=None), dict(alias, revision="b1")], samples,
              ("1/1", 20, 20, 60)),
             ([review, verification, pause, wrong_pause], dict(samples, **{
                 "pause-2": dict(samples["pause-2"], revision="old"),

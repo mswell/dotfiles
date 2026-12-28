@@ -65,8 +65,11 @@ def conflicting_ids(entries, originals, normalize, expected_pr):
     when their content matches. Pending reservations can still resume.
     """
     def snapshot(item):
-        return json.dumps({key: value for key, value in normalize(item).items() if key not in ("id", "duplicate_ids")},
-                          sort_keys=True, default=str)
+        fields = {key: value for key, value in normalize(item).items() if key not in ("id", "duplicate_ids")}
+        if fields.get("stage") == "pause" and not revisions_disagree(fields.get("head"), fields.get("revision")):
+            revision = fields.pop("revision", None)
+            fields["head"] = fields.get("head") or revision or None
+        return json.dumps(fields, sort_keys=True, default=str)
 
     originals = [item for item in originals if isinstance(item, dict)]
     links = [{("id", key) for key in event_ids(item)} for item in entries if isinstance(item, dict)]
