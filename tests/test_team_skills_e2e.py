@@ -320,6 +320,47 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_installed_dossier_does_not_echo_private_comment_keys_in_errors(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review, verification = case["comments"]
+
+        def check(comment, filename):
+            path = self.write_json(filename, dict(case, comments=[review, comment]))
+            return self.run_installed("deliver-spec", "scripts/check_dossier.py", str(path), "--json")
+
+        public_evidence = "Reload preserved A selection and download. Switching to B delivered B."
+        public = dict(verification, evidence=public_evidence, extra={"notes": [{"status": "checked"}]})
+        accepted = check(public, "public-dossier.json")
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertEqual(accepted.stderr, "")
+        dossier = json.loads(accepted.stdout)
+        self.assertEqual(dossier["entries"][1]["evidence"], public_evidence)
+        self.assertEqual(dossier["merge_gate"], "eligible_for_merge_gate")
+
+        private_key = "/Users/synthetic/.codex/ac5-wrapper-marker"
+        inner_key = "ghp_syntheticInnerKey01234"
+        private_value = "ghp_syntheticContent01234"
+        rejected = check(
+            dict(public, **{private_key: [{inner_key: {"transcript": private_value}}]}),
+            "private-dossier-key.json",
+        )
+        self.assertEqual(rejected.returncode, 1)
+        self.assertEqual(rejected.stdout, "")
+        self.assertIn("comments[1]", rejected.stderr)
+        self.assertIn("[0]", rejected.stderr)
+        self.assertIn("forbidden private log/transcript field", rejected.stderr)
+        self.assertIn("private/sensitive content detected (GitHub token)", rejected.stderr)
+        for marker in (private_key, inner_key, private_value):
+            self.assertNotIn(marker, rejected.stderr)
+
+        rejected_evidence = check(dict(public, evidence=private_value), "private-dossier-evidence.json")
+        self.assertEqual(rejected_evidence.returncode, 1)
+        self.assertEqual(rejected_evidence.stdout, "")
+        self.assertIn("comments[1].evidence: private/sensitive content detected (GitHub token)",
+                      rejected_evidence.stderr)
+        self.assertNotIn(private_value, rejected_evidence.stderr)
+
     def tool_summary(self, artifact):
         proc = self.run_installed("deliver-spec", "scripts/summarize_tool.py", str(artifact))
         self.assertEqual(proc.returncode, 0, proc.stderr)
