@@ -549,6 +549,8 @@ def equivalence_key(entry):
     return json.dumps(
         {
             "stage": entry.get("stage"),
+            # Separate pause comments can document successive interruptions of the same stage.
+            "pause_event": event_ids({"id": entry.get("id")}) if entry.get("stage") == "pause" else None,
             "attempt": entry.get("attempt"),
             "base": entry.get("base"),
             "head": entry.get("head"),

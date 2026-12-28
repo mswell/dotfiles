@@ -46,9 +46,9 @@ def event_ids(entry):
 def conflicting_ids(entries, originals, normalize, expected_pr):
     """IDs of events whose original snapshots disagree, across shared and merged IDs.
 
-    Identical content under different IDs is one event, and reports merge equivalent
-    records, so a conflict recorded under any alias must reach every alias regardless of
-    input order. Pending reservations can still resume.
+    Reports can merge equivalent records, so a conflict recorded under any alias must
+    reach every alias regardless of input order. Pause events use their own IDs even
+    when their content matches. Pending reservations can still resume.
     """
     def snapshot(item):
         return json.dumps({key: value for key, value in normalize(item).items() if key not in ("id", "duplicate_ids")},
@@ -56,17 +56,21 @@ def conflicting_ids(entries, originals, normalize, expected_pr):
 
     originals = [item for item in originals if isinstance(item, dict)]
     links = [{("id", key) for key in event_ids(item)} for item in entries if isinstance(item, dict)]
-    links += [{("id", key) for key in event_ids(item)} | {("snapshot", snapshot(item))} for item in originals]
+    snapshots = {}
+    for item in originals:
+        pause_ids = event_ids({"id": item.get("id")}) if item.get("stage") == "pause" else []
+        claim_key = (snapshot(item), tuple(pause_ids))
+        snapshots[claim_key] = item
+        links.append({("id", key) for key in event_ids(item)} | {("snapshot", claim_key)})
     groups = []
     for tokens in links:
         for group in [group for group in groups if group & tokens]:
             groups.remove(group)
             tokens |= group
         groups.append(tokens)
-    snapshots = {snapshot(item): item for item in originals}
     conflicts = {}
     for group in groups:
-        claims = [snapshots[value] for kind, value in group if kind == "snapshot"]
+        claims = {key[0]: snapshots[key] for kind, key in group if kind == "snapshot"}.values()
         ids = frozenset(value for kind, value in group if kind == "id")
         if any(item.get("conflicting_id") for item in claims) or incompatible_claims(claims, expected_pr):
             conflicts.update(dict.fromkeys(ids, ids))
@@ -289,16 +293,21 @@ def collect_timing(observations, kinds, sources):
     return groups, clocks, dict(excluded)
 
 
+def has_ambiguous_timing_binding(entry):
+    return (entry.get("ambiguous_binding")
+            or ("head" in entry and entry.get("revision", entry["head"]) != entry["head"]))
+
+
 def timing_usage(entries, runs, samples, observations, ids, invalid):
     work_observations = list(observations)
     for index, run in enumerate(runs):
         if index in invalid:
             work_observations[index] = {}, "duplicate_id"
-        elif run.get("ambiguous_binding"):
+        elif has_ambiguous_timing_binding(run):
             work_observations[index] = {}, "ambiguous_binding"
     pause_events = [entry for entry in entries if entry.get("stage") == "pause"]
     pause_observations = (
-        ({}, "ambiguous_binding") if entry.get("ambiguous_binding") else measurement(entry, samples, runs, ids)
+        ({}, "ambiguous_binding") if has_ambiguous_timing_binding(entry) else measurement(entry, samples, runs, ids)
         for entry in pause_events
     )
     sources = Counter()

@@ -474,6 +474,7 @@ For legacy inputs that omit every interval clock, preserve the shared-clock assu
 Treat unlabelled intervals as a different clock domain when the input also supplies labelled intervals.
 
 Record documented pause bounds using `[["pause",110,140]]` in the local sample bound to the attributable `pause` event ID and its revision.
+Replay the same pause using its original event ID, even when successive pauses have identical reasons on the same revision.
 Record only completed, evidenced intervals.
 Explicit pause intervals contribute to `pause_ms` and its own coverage, outside the execution union, while merge intents and unexecuted reservations contribute no intervals.
 Observed execution time merges overlaps across all activities.
@@ -482,7 +483,7 @@ The individual activity unions and the documented pause union may overlap when w
 `unclassified_ms` is the portion of that span outside the union of evidenced work and pauses.
 Silence and uncovered portions of the span carry no wait classification.
 With incompatible clocks, preserve work or pause unions whose own intervals share a clock and report cross-clock elapsed and unclassified time as unknown.
-Coverage lists valid observations against the eligible work or pause events and counts reasons omitted observations were excluded.
+Coverage lists valid observations against eligible work or pause events, with counts by reason for excluded observations.
 With missing execution timing, a compatible observed union can be partial and the elapsed and unclassified durations stay unknown.
 
 Count each executed correction once using the same evidence as delivery outcomes, preferring a successful outcome over a legacy reservation that records execution and resulting head.

@@ -1284,8 +1284,8 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(timing["unclassified_ms"], 0)
 
         events = [review, verification, pause, reservation, resumed]
-        replay = [*events, dict(review, id="review-replay"), dict(pause, id="pause-replay")]
-        replay_samples = dict(usage, **{"review-replay": usage[review["id"]], "pause-replay": usage["pause-1"]})
+        replay = [*events, dict(review, id="review-replay"), dict(pause, duplicate_ids=["pause-alias"])]
+        replay_samples = dict(usage, **{"review-replay": usage[review["id"]], "pause-alias": usage["pause-1"]})
         direct = dict(case, current_head="b2", entries=replay)
         dossier = json.loads(run("check_dossier", dict(case, current_head="b2", comments=replay), "--json"))
         baseline = metrics(dict(case, current_head="b2", entries=events))
@@ -1359,6 +1359,47 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                 self.assertIsNone(result["unclassified_ms"])
                 self.assertEqual(result["interval_coverage"], "1/2")
                 self.assertEqual(result["interval_excluded"], {reason: 1})
+
+    def test_installed_timing_preserves_distinct_pause_events_and_rejects_revision_conflicts(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review, verification = case["comments"]
+        pause = {key: review[key] for key in ("author", "spec", "ticket", "pr", "head")}
+        pause.update(id="pause-1", stage="pause", attempt=0, reason="private-pause-reason")
+        second_pause = dict(pause, id="pause-2")
+        wrong_pause = dict(second_pause, revision="old")
+        wrong_review = dict(review, revision="old")
+        samples = {
+            review["id"]: dict(revision="b1", intervals_ms=[["active", 0, 10]]),
+            verification["id"]: dict(revision="b1", intervals_ms=[["ci", 90, 100]]),
+            "pause-1": dict(revision="b1", intervals_ms=[["pause", 10, 30]]),
+            "pause-2": dict(revision="b1", intervals_ms=[["pause", 50, 80]]),
+        }
+
+        def run(script, data):
+            path = self.write_json("pause-binding.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("private-pause-reason", result.stdout)
+            return json.loads(result.stdout)
+
+        for events, local_usage, expected in [
+            ([review, verification, pause, second_pause, dict(pause)], samples, ("2/2", 20, 50, 30)),
+            ([review, verification, pause, second_pause, dict(pause, reason="Changed reason")],
+             samples, ("1/2", 20, 30, 50)),
+            ([review, verification, pause, wrong_pause], dict(samples, **{
+                "pause-2": dict(samples["pause-2"], revision="old"),
+            }), ("1/2", 20, 20, 60)),
+            ([wrong_review, verification, pause], dict(samples, **{
+                review["id"]: dict(samples[review["id"]], revision="old"),
+            }), ("1/1", 10, 20, None)),
+        ]:
+            dossier = run("check_dossier", dict(case, comments=events))
+            for data in (dict(case, entries=events), dossier):
+                with self.subTest(expected=expected, reconstructed=data is dossier):
+                    timing = run("summarize_metrics", dict(data, local_usage=local_usage))["execution_usage"]
+                    fields = ("pause_coverage", "observed_ms", "pause_ms", "unclassified_ms")
+                    self.assertEqual(tuple(timing[field] for field in fields), expected)
 
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
