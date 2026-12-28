@@ -20,6 +20,14 @@ VALID_STAGES = ("delivery_review", "verification", "correction_reservation", "co
 CORRECTION_STAGES = ("correction_reservation", "correction_outcome")
 VALID_HANDOFF_PHASES = ("initial_delivery", "resume", "correction", "verification")
 
+COMMENT_LOCATION_FIELDS = frozenset({
+    "ambiguous_binding", "attempt", "author", "base", "blocking_notes", "criteria",
+    "disposition", "duplicate_ids", "evidence", "executed", "findings", "gaps",
+    "head", "id", "input_head", "input_head_redacted", "legacy", "limits", "pr",
+    "resulting_head", "review_modality", "revision", "spec", "stage", "ticket",
+    "verdict", "verifier_isolated",
+})
+
 FORBIDDEN_PRIVATE_KEYS = frozenset(
     {"raw_log", "raw_logs", "private_log", "private_logs", "private_transcript", "transcript"}
 )
@@ -47,17 +55,20 @@ def is_str_list(value, require_nonempty=False):
     return all(is_nonempty_str(item) for item in value)
 
 
-def scan_private_content(obj, location, errors):
+def scan_private_content(obj, location, errors, *, location_fields=None):
+    # A field allowlist applies only to the current object's diagnostic location.
+    nested_fields = None if location_fields is None else ()
     if isinstance(obj, dict):
         for key, value in obj.items():
             if key in FORBIDDEN_PRIVATE_KEYS and value:
                 errors.append(f"{location}: forbidden private log/transcript field '{key}'")
             if key in ("contains_private_logs", "includes_private_history") and value is True:
                 errors.append(f"{location}: private history/log flag '{key}' must be false")
-            scan_private_content(value, f"{location}.{key}", errors)
+            field = key if location_fields is None or key in location_fields else "<field>"
+            scan_private_content(value, f"{location}.{field}", errors, location_fields=nested_fields)
     elif isinstance(obj, list):
         for index, item in enumerate(obj):
-            scan_private_content(item, f"{location}[{index}]", errors)
+            scan_private_content(item, f"{location}[{index}]", errors, location_fields=nested_fields)
     elif isinstance(obj, str):
         for label, pattern in PRIVATE_PATTERNS:
             if pattern.search(obj):
@@ -660,7 +671,7 @@ def check_dossier(case, codex_window=None):
             ambiguous_ids.update(event_ids(comment))
             continue
 
-        scan_private_content(comment, loc, errors)
+        scan_private_content(comment, loc, errors, location_fields=COMMENT_LOCATION_FIELDS)
         attempt = comment.get("attempt", 0)
         if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 0:
             errors.append(f"{loc}.attempt: expected non-negative integer")
