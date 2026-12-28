@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1701,6 +1702,122 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             _, filtered, _, _ = replay({"local_usage": {"123": dict(sample, model=private)}})
             self.assertNotIn(private, json.dumps(filtered))
             self.assertEqual(filtered["rows"][0]["unknown"]["model"], "invalid")
+
+    @patch.dict("os.environ", {"PATH": ""})
+    def test_installed_reports_accept_incremental_producer_without_codex(self):
+        fixtures = ROOT / "tests/fixtures/deliver-spec"
+        case = json.loads((fixtures / "reviewer-unavailable-isolated-verifier.json").read_text().replace(
+            '"#93"', '"#201"'))
+        review, verification = case["comments"]
+        gh = SimulatedGitHub(spec_id=case["spec"])
+        gh.open_pr(case["ticket"], case["pr"], case["current_head"])
+        gh.tickets[case["ticket"]]["comments"] = [dict(comment, kind=comment["stage"]) for comment in case["comments"]]
+
+        producer = self.fixtures / "produce_incremental_usage.py"
+        shutil.copy2(fixtures / producer.name, producer)
+
+        def produce(*flags):
+            result = subprocess.run([sys.executable, str(producer), review["id"], review["head"], *flags],
+                                    cwd=self.consumer, capture_output=True, text=True, check=True)
+            return json.loads(result.stdout)["local_usage"]
+
+        def token_count(incoming, cached, outgoing):
+            counts = dict(input_tokens=incoming, cached_input_tokens=cached, output_tokens=outgoing)
+            return dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=counts)))
+
+        window = self.write_json("codex-window.json", dict(
+            version=1, spec=case["spec"], ticket=case["ticket"], event=review["id"],
+            revision=review["head"], attempt=0, start=0, end=1,
+            records=[token_count(20, 5, 4), token_count(120, 65, 24)],
+        ))
+        control_sample = dict(revision=verification["head"], source="fixture", input_tokens=7,
+                              output_tokens=3, cached_input_tokens=2, duration_ms=20,
+                              intervals_ms=[["ci", 40, 60]], interval_clock="fixture-clock")
+
+        def run(script, data, *options):
+            path = self.write_json("portable-round.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json", *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("fixture-clock", result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        def replay(samples, *options):
+            local = {"local_usage": {verification["id"]: control_sample, **samples}}
+            dossier = run("check_dossier", dict(case, **local), *options)
+            rebuilt = run("summarize_metrics", dict(dossier, **local), *options)
+            direct = run("summarize_metrics", dict(case, entries=case["comments"], **local), *options)
+            planner = run("plan_next_action", dict(gh.snapshot(), **local))
+            stage_usage = dossier.pop("stage_usage")
+            execution_usage = rebuilt.pop("execution_usage")
+            self.assertEqual(stage_usage, rebuilt.pop("stage_usage"))
+            self.assertEqual(stage_usage, direct["stage_usage"])
+            self.assertEqual(execution_usage, direct["execution_usage"])
+            self.assertEqual(dossier["entries"][1]["verdict"], "PASS")
+            self.assertEqual(dossier["merge_gate"], "eligible_for_merge_gate")
+            return (dossier, rebuilt, planner), stage_usage, execution_usage
+
+        baseline, _, _ = replay({})
+        codex_decisions, codex, codex_execution = replay({}, "--codex-window", str(window))
+        decisions, incremental, incremental_execution = replay(produce())
+        self.assertEqual(codex_decisions, baseline)
+        self.assertEqual(decisions, baseline)
+        self.assertEqual(codex.pop("codex_import"), "imported")
+        self.assertNotIn("codex_import", incremental)
+        codex_row, synthetic_row = codex["rows"][0], incremental["rows"][0]
+        self.assertEqual((codex_row.pop("source"), codex_row.pop("adapter")), ("harness", "codex"))
+        self.assertEqual((synthetic_row.pop("source"), synthetic_row.pop("adapter")),
+                         ("fixture", "incremental-fixture-v1"))
+        self.assertEqual(synthetic_row["total_tokens"], 120)
+        self.assertEqual(synthetic_row["cached_input_tokens"], 60)
+        self.assertEqual(incremental, codex)
+        self.assertEqual(incremental_execution, codex_execution)
+        self.assertEqual(incremental_execution["total_tokens"], 130)
+        self.assertEqual(incremental_execution["token_coverage"], "2/2")
+        self.assertEqual(decisions[2]["action"], "merge_pr")
+
+        samples = produce()
+        sample = samples[review["id"]]
+        legacy = {key: value for key, value in sample.items() if key not in ("tree_known", "scope", "counter")}
+        case["comments"].append(dict(review, id="review-replay"))
+        _, replayed, replay_execution = replay(dict(samples, **{"review-replay": legacy}))
+        self.assertEqual(replayed["rows"][0]["total_tokens"], 120)
+        self.assertEqual(replay_execution, incremental_execution)
+        _, conflicting, conflict_execution = replay(dict(samples, **{"review-replay": dict(legacy, tree_known=False)}))
+        self.assertEqual(conflicting["rows"][0]["unknown"]["total_tokens"], "incomplete_counts")
+        self.assertEqual(conflicting["rows"][0]["unknown"]["input_tokens"], "conflicting_samples")
+        self.assertIsNone(conflict_execution["total_tokens"])
+        case["comments"].pop()
+
+        decisions, _, complete_timing = replay(produce("--with-intervals"))
+        self.assertEqual(decisions, baseline)
+        self.assertEqual(complete_timing["interval_coverage"], "2/2")
+        self.assertEqual(complete_timing["wall_ms"], 60)
+        self.assertEqual(complete_timing["observed_ms"], 50)
+
+        for flags, cache_known, tree_known, timed in (
+            (("--without-cache", "--with-intervals"), False, True, True),
+            (("--without-tree", "--with-intervals"), True, False, True),
+            ((), True, True, False),
+            (("--without-cache", "--without-tree"), False, False, False),
+        ):
+            with self.subTest(flags=flags):
+                decisions, observed, execution = replay(produce(*flags))
+                self.assertEqual(decisions, baseline)
+                measured, independent = observed["rows"]
+                self.assertEqual((measured["input_tokens"], measured["output_tokens"], measured["total_tokens"]),
+                                 (100, 20, 120))
+                self.assertEqual(independent["duration_ms"], 20)
+                self.assertEqual(measured["cached_input_tokens"], 60 if cache_known else None)
+                if not cache_known:
+                    self.assertEqual(measured["unknown"]["cached_input_tokens"], "missing")
+                self.assertEqual(observed["coverage"]["cached_input_tokens"], "2/2" if cache_known else "1/2")
+                self.assertEqual(execution["total_tokens"], 130 if tree_known else None)
+                self.assertEqual(execution["counted_tokens"], 130 if tree_known else 10)
+                self.assertEqual(execution["excluded"], {} if tree_known else {"unknown_tree": 1})
+                self.assertEqual(execution["interval_coverage"], "2/2" if timed else "1/2")
+                self.assertEqual(execution["interval_excluded"], {} if timed else {"missing_intervals": 1})
+                self.assertEqual(execution["activity_ms"]["ci"], 20)
+                self.assertEqual(execution["wall_ms"], 60 if timed else None)
 
     def test_codex_bounds_bind_to_events_confirmed_later(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"

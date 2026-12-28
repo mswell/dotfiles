@@ -98,8 +98,8 @@ def bind(window, key, data, entries, originals, samples):
                 return None, reason
             last = current
         incoming, cached, outgoing = (a - b for a, b in zip(last, first))
-        return dict(revision=window["revision"], source="harness", input_tokens=incoming,
-                    cached_input_tokens=cached, output_tokens=outgoing), "imported"
+        return dict(revision=window["revision"], source="harness", adapter="codex",
+                    input_tokens=incoming, cached_input_tokens=cached, output_tokens=outgoing), "imported"
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None, reason
 
