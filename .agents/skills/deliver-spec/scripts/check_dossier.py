@@ -9,8 +9,8 @@ import sys
 sys.dont_write_bytecode = True
 from codex_usage import import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
-from stage_usage import (collapse_pause_replays, conflicting_ids, event_ids, is_dossier_comment, label, mark_collisions,
-                         public_alias, stage_usage, usage_lines)
+from stage_usage import (collapse_pause_replays, conflicting_ids, event_ids, is_dossier_comment, label,
+                         mark_collisions, public_alias, revisions_disagree, stage_usage, usage_lines)
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -681,7 +681,7 @@ def check_dossier(case, codex_window=None):
                 correction_attempts.setdefault((pr, attempt), []).append((entry, comment.get("input_head")))
 
         unbound_outcome = stage == "correction_outcome" and correction_outcome_is_unbound(comment, expected_pr)
-        revision_conflict = not is_correction and comment.get("revision", entry["head"]) != entry["head"]
+        revision_conflict = not is_correction and revisions_disagree(entry["head"], comment.get("revision"))
         if unbound_outcome or unbound_reservation or comment.get("ambiguous_binding") or revision_conflict:
             entry["ambiguous_binding"] = True
             ambiguous_ids.update(event_ids(comment))

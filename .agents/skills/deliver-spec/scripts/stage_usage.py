@@ -43,6 +43,10 @@ def event_ids(entry):
     return [str(key) for key in events if type(key) in (str, int)]
 
 
+def revisions_disagree(head, revision):
+    return head not in (None, "") and revision not in (None, "") and revision != head
+
+
 def linked_groups(links):
     groups = []
     for tokens in links:
@@ -321,7 +325,7 @@ def collect_timing(observations, kinds, sources):
 
 def has_ambiguous_timing_binding(entry):
     return (entry.get("ambiguous_binding")
-            or ("head" in entry and entry.get("revision", entry["head"]) != entry["head"]))
+            or revisions_disagree(entry.get("head"), entry.get("revision")))
 
 
 def timing_usage(entries, runs, samples, observations, ids, invalid):

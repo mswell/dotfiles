@@ -1395,6 +1395,10 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
              ("0/1", 20, None, 80)),
             ([review, verification, pause, dict(pause, evidence="Conflicting evidence")], samples,
              ("0/1", 20, None, 80)),
+            ([dict(review, revision=None), verification, dict(pause, revision=None)], samples,
+             ("1/1", 20, 20, 60)),
+            ([dict(review, revision=""), verification, dict(pause, revision="")], samples,
+             ("1/1", 20, 20, 60)),
             ([review, verification, pause, wrong_pause], dict(samples, **{
                 "pause-2": dict(samples["pause-2"], revision="old"),
             }), ("1/2", 20, 20, 60)),

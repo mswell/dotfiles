@@ -480,7 +480,7 @@ Record only completed, evidenced intervals.
 Explicit pause intervals contribute to `pause_ms` and its own coverage, outside the execution union, while merge intents and unexecuted reservations contribute no intervals.
 Observed execution time merges overlaps across all activities.
 The individual activity unions and the documented pause union may overlap when work continues in parallel, so their durations cannot be added to calculate elapsed time.
-`wall_ms` spans the first start to the last end of the supplied work and pause intervals, including gaps, when every execution has timing and all supplied valid intervals share one clock.
+`wall_ms` spans the first start to the last end of the supplied work and pause intervals, including gaps, when at least one execution exists, each execution has timing and all supplied valid intervals share one clock.
 `unclassified_ms` is the portion of that span outside the union of evidenced work and pauses.
 Silence and uncovered portions of the span carry no wait classification.
 With incompatible clocks, preserve work or pause unions whose own intervals share a clock and report cross-clock elapsed and unclassified time as unknown.
