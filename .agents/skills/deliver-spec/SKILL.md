@@ -408,6 +408,34 @@ Cache is part of input, so total tokens here are 120.
 Both commands show `stage_usage` rows and per-field coverage over unique attributable events, with null and a reason for unknown measurements.
 Never collect transcripts or private identifiers, request telemetry, include measurements in public checkpoints or handoffs, or delay delivery when measurements are unavailable.
 
+#### Portable stage usage contract (v1)
+
+An adapter for another harness produces the same private `local_usage` map for `check_dossier.py` and `summarize_metrics.py`.
+Supply a confirmed, unambiguous dossier event ID and its exact revision in the authorized spec, ticket, PR, stage and attempt.
+Replay each event with its original ID and replace its snapshot when needed.
+Supply the source category and a public `adapter` alias for the producer, for example `incremental-fixture-v1`.
+Use the same alias format as for public model aliases and keep private instance identifiers out of both.
+The Codex importer reports `source: harness` and `adapter: codex`.
+
+Emit nonnegative integer token counts for the stage, with explicit `counter: incremental` and `scope: exclusive` when submitting exclusive deltas.
+Convert cumulative counters at the producer boundary and omit values when a gap, reset or uncertain binding prevents measurement.
+Counts from a parent with children use `scope: inclusive` only if its counts cover the entire subtree.
+Optional measurements are capabilities expressed through the sample itself.
+Omit unmeasured cache and duration so reports show `missing`, with cache counted as a subset of input when available.
+Supply `parent_id` for a known child and omit it for a confirmed root.
+Set `tree_known: false` when ancestry is unavailable so aggregate token accounting excludes that branch with `unknown_tree` while retaining any exclusive stage measurements.
+Legacy samples with no `tree_known` keep the existing `parent_id` accounting.
+Omit `intervals_ms` and `interval_clock` when timing intervals are unavailable so execution timing reports `missing_intervals`.
+Use a shared clock label with evidenced intervals and milliseconds for all durations and interval bounds.
+
+From a repository checkout, run `python3 tests/fixtures/deliver-spec/produce_incremental_usage.py c-review-b1 b1` to produce a synthetic sample for the review event in `tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json`.
+Merge the emitted `local_usage` into the dossier input and pass the same map separately with the reconstructed entries to metrics.
+Use `--without-cache --without-tree` for partial counters and `--with-intervals` to add synthetic timing.
+The fixture uses only Python's standard library.
+The producer format works through both installed report commands with no additional provider import options.
+
+#### Import Codex observations
+
 For one Codex stage, explicitly pass `--codex-window FILE` to both local report commands.
 Omit the option to disable import.
 Use a private metadata-only export (owner access only, outside the checkout) from a single authorized, exclusive stream.

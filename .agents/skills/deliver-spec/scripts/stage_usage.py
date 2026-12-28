@@ -5,7 +5,7 @@ import json
 import re
 
 
-FIELDS = ("ticket", "attempt", "revision", "model", "source", "input_tokens", "cached_input_tokens",
+FIELDS = ("ticket", "attempt", "revision", "model", "source", "adapter", "input_tokens", "cached_input_tokens",
           "output_tokens", "duration_ms", "total_tokens")
 NON_EXECUTION_STAGES = ("pause", "merge_intent", "correction_reservation", "correction_outcome")
 USAGE_SOURCES = ("harness", "manual", "fixture")
@@ -209,6 +209,8 @@ def measurement(entry, samples, runs, ids):
     matches = [item for item in candidates if item.get("revision") == revision]
     sample = matches[0] if matches else {}
     def signature(item):
+        # Legacy omissions and explicit adapter defaults describe the same measurement.
+        item = {"counter": "incremental", "scope": "exclusive", "tree_known": True, **item}
         parent = parent_execution_index(entry, item.get("parent_id"), runs, ids)
         if parent is not None:
             # A replay can use a different alias for the same parent execution.
@@ -262,6 +264,7 @@ def stage_usage(entries, samples, ticket=None, codex_status=None, *, corrections
         record("revision", revision, label(revision))
         record("model", sample.get("model"), public_alias(sample.get("model")))
         record("source", sample.get("source"), sample.get("source") in USAGE_SOURCES)
+        record("adapter", sample.get("adapter"), public_alias(sample.get("adapter")))
         for field in ("input_tokens", "cached_input_tokens", "output_tokens", "duration_ms"):
             value = sample.get(field)
             record(field, value, type(value) is int and value >= 0)
@@ -423,6 +426,8 @@ def execution_usage(entries, samples, corrections):
                 return chain, "cycle"
             chain.append(current)
             node, measurement_reason = observations[current]
+            if node.get("tree_known", True) is not True:
+                return chain, "unknown_tree"
             if current != index and not node and measurement_reason != "missing":
                 return chain, "missing_parent_measurement"
             if scopes[current] not in ("inclusive", "exclusive"):
