@@ -395,6 +395,8 @@ Those gates still apply to required correction, merge-intent, and pause records.
 
 ### Observe stage usage locally
 
+Use the [Codex observation runbook](OBSERVATION.md) to rehearse offline, reconcile an authorized run and remove only the selected adapter's export.
+
 Starting with the first delivery, retain an optional top-level `local_usage` map **only in the local input** to both dossier and metrics commands.
 Key it by the existing unique event `id` from attributable comments or entries, never by a session identifier.
 Carry that map separately when passing reconstructed entries to metrics.

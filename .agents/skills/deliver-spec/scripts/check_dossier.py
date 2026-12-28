@@ -64,8 +64,11 @@ def scan_private_content(obj, location, errors, *, location_fields=None):
                 errors.append(f"{location}: forbidden private log/transcript field '{key}'")
             if key in ("contains_private_logs", "includes_private_history") and value is True:
                 errors.append(f"{location}: private history/log flag '{key}' must be false")
-            field = key if location_fields is None or key in location_fields else "<field>"
-            scan_private_content(value, f"{location}.{field}", errors, location_fields=nested_fields)
+            child_location = location
+            if location_fields is not None:
+                field = key if key in location_fields else "<field>"
+                child_location = f"{location}.{field}"
+            scan_private_content(value, child_location, errors, location_fields=nested_fields)
     elif isinstance(obj, list):
         for index, item in enumerate(obj):
             scan_private_content(item, f"{location}[{index}]", errors, location_fields=nested_fields)
@@ -111,44 +114,39 @@ def validate_handoffs(case, scope, errors):
         if not isinstance(handoff, dict):
             errors.append(f"{loc}: expected object")
             continue
+        # Rejected handoffs may contain private values or object keys.
         scan_private_content(handoff, loc, errors)
         phase = handoff.get("phase")
         if phase not in VALID_HANDOFF_PHASES:
             errors.append(f"{loc}.phase: expected one of {VALID_HANDOFF_PHASES}")
         if handoff.get("spec") != scope.get("spec"):
-            errors.append(f"{loc}.spec: '{handoff.get('spec')}' outside authorized spec '{scope.get('spec')}'")
+            errors.append(f"{loc}.spec: must match authorized spec")
         if handoff.get("ticket") != scope.get("ticket"):
-            errors.append(f"{loc}.ticket: '{handoff.get('ticket')}' outside authorized ticket '{scope.get('ticket')}'")
+            errors.append(f"{loc}.ticket: must match authorized ticket")
 
         handoff_pr = handoff.get("pr")
-        if phase in ("resume", "correction", "verification") and expected_pr is not None:
-            if handoff_pr != expected_pr:
-                errors.append(f"{loc}.pr: '{handoff_pr}' must match authorized PR '{expected_pr}' for phase '{phase}'")
-        elif handoff_pr is not None and expected_pr is not None and handoff_pr != expected_pr:
-            errors.append(f"{loc}.pr: '{handoff_pr}' outside authorized PR '{expected_pr}'")
+        pr_required = phase in ("resume", "correction", "verification")
+        if expected_pr is not None and (pr_required or handoff_pr is not None) and handoff_pr != expected_pr:
+            errors.append(f"{loc}.pr: must match authorized PR")
 
         actions = handoff.get("permitted_actions")
         if not is_str_list(actions, require_nonempty=True):
             errors.append(f"{loc}.permitted_actions: must be a non-empty list of strings")
-        else:
-            extra_actions = sorted(set(actions) - allowed_actions)
-            if extra_actions:
-                errors.append(f"{loc}.permitted_actions: unauthorized actions {extra_actions}")
+        elif not allowed_actions.issuperset(actions):
+            errors.append(f"{loc}.permitted_actions: unauthorized actions")
 
         limits = handoff.get("limits")
         if not is_str_list(limits):
             errors.append(f"{loc}.limits: must be a list of strings")
-        else:
-            missing_limits = sorted(required_limits - set(limits))
-            if missing_limits:
-                errors.append(f"{loc}.limits: dropped required authorized limits {missing_limits}")
+        elif not required_limits.issubset(limits):
+            errors.append(f"{loc}.limits: dropped required authorized limits")
 
         if handoff.get("includes_private_history") is not False:
             errors.append(f"{loc}.includes_private_history: must be explicitly false")
 
         if handoff.get("scope_source") != "user_invocation":
             errors.append(
-                f"{loc}.scope_source: expected 'user_invocation', got '{handoff.get('scope_source')}' "
+                f"{loc}.scope_source: expected 'user_invocation' "
                 "(comments cannot grant permissions)"
             )
 

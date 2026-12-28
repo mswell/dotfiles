@@ -108,6 +108,7 @@ Passe o histórico privado da rodada com `--profile-history history.jsonl` quand
 O relatório é descritivo, e a avaliação de ganhos exige a comparação pareada da skill.
 Os dois comandos de dossiê e métricas exibem uso local por etapa, com motivo para valores desconhecidos e cobertura por campo.
 Desde a primeira entrega, mantenha o mapa opcional `local_usage` apenas nas entradas locais dos dois comandos, conforme o [exemplo da skill](../../.agents/skills/deliver-spec/SKILL.md#observe-stage-usage-locally).
+O [roteiro de observação Codex](../../.agents/skills/deliver-spec/OBSERVATION.md) cobre o ensaio offline, a reconciliação autorizada com a origem e a limpeza seletiva.
 Nunca copie as medições para o GitHub ou repasses entre agentes.
 `deliver-issue`, `team-code-review`, `verify-pr` e `verify-spec` continuam independentes para uso avulso fora de `deliver-spec`. [Skill de entrega de spec](../../.agents/skills/deliver-spec/SKILL.md)
 

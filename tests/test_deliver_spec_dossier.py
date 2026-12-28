@@ -382,13 +382,15 @@ class DeliverSpecDossierTest(unittest.TestCase):
         escalated["handoffs"][1]["permitted_actions"].append("apply_learning_proposals")
         result = self.run_check(self.write_case(escalated))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("apply_learning_proposals", result.stderr)
+        self.assertIn("handoffs[1].permitted_actions: unauthorized actions", result.stderr)
+        self.assertNotIn("apply_learning_proposals", result.stderr)
 
         dropped_limit = copy.deepcopy(base_data)
         dropped_limit["handoffs"][0]["limits"] = ["no_learning_writes"]
         result = self.run_check(self.write_case(dropped_limit))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("no_external_services", result.stderr)
+        self.assertIn("handoffs[0].limits: dropped required authorized limits", result.stderr)
+        self.assertNotIn("no_external_services", result.stderr)
 
         from_comment = copy.deepcopy(base_data)
         from_comment["handoffs"][1]["scope_source"] = "pr_comment"
@@ -406,7 +408,8 @@ class DeliverSpecDossierTest(unittest.TestCase):
         wrong_pr["handoffs"][1]["pr"] = "#999"
         result = self.run_check(self.write_case(wrong_pr))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("#999", result.stderr)
+        self.assertIn("handoffs[1].pr: must match authorized PR", result.stderr)
+        self.assertNotIn("#999", result.stderr)
 
     def test_human_readable_summary_output(self):
         result = self.run_check(FIXTURES / "head-change-history-and-legacy.json")
