@@ -105,27 +105,34 @@ def bind(window, key, data, entries, originals, samples):
 
 
 def binding_evidence(window, data, entries, originals):
-    def claims(item):
+    is_work = window["stage"] not in NON_EXECUTION_STAGES
+
+    def in_scope(item):
         return (isinstance(item, dict) and item.get("spec", data["spec"]) == window["spec"]
                 # Validation leaves rejected reservations with explicitly unknown execution.
                 and not (item.get("stage") == "correction_reservation"
                          and item.get("executed", False) is None)
                 and item.get("ticket", data.get("ticket")) == window["ticket"]
                 and item.get("stage") == window["stage"]
-                and (item.get("revision") or item.get("head")) == window["revision"]
                 and type(item.get("attempt", 0)) is int and item.get("attempt", 0) == window["attempt"]
                 # PR scope holds with or without the optional author filter.
                 and (data.get("pr") is None or item.get("pr") is None or item["pr"] == data["pr"])
                 and (window.get("pr") is None or (item.get("pr") or data.get("pr")) == window["pr"]))
 
+    def matches_revision(item):
+        return (item.get("revision") or item.get("head")) == window["revision"]
+
     # An event counts only if every original record behind it belongs to this round.
-    candidates = [entry for entry in entries if claims(entry) and all(
+    candidates = [entry for entry in entries if in_scope(entry) and matches_revision(entry) and all(
         attributable(item, data) for item in originals if set(event_ids(entry)).intersection(event_ids(item)))]
     aliases = set(event_ids(candidates[0])) if len(candidates) == 1 else set()
-    matching = [item for item in originals if claims(item) and attributable(item, data)]
+    # Either revision field on a work source can make it a rival. A contradictory
+    # field cannot erase that claim, and bind() still checks the selected source.
+    matching = [item for item in originals if in_scope(item) and attributable(item, data)
+                and (matches_revision(item) or (is_work and item.get("head") == window["revision"]))]
     rivals = [item for item in matching if aliases.isdisjoint(event_ids(item))]
     # An ID-less copy of the bound work adds no separate claim. Preserve differing records.
-    if rivals and window["stage"] not in NON_EXECUTION_STAGES:
+    if rivals and is_work:
         bound_snapshots = {work_snapshot(item) for item in matching if aliases.intersection(event_ids(item))}
         rivals = [item for item in rivals if event_ids(item) or work_snapshot(item) not in bound_snapshots]
     return candidates, aliases, rivals

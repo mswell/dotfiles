@@ -2027,10 +2027,42 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             for events in ([missing, identified], [identified, missing]):
                 check(events, "unverified_binding")
 
-        # A raw claim to the bound revision still competes after its head is normalized.
-        contradictory = dict(review, id=None, head="old", revision="b1")
-        for events in ([contradictory, review], [review, contradictory]):
-            check(events, "ambiguous_binding")
+        # Both revision fields can claim this round. Neither field makes a
+        # contradictory source eligible to prove execution by itself.
+        revision_replays = (
+            ("matching head, revision omitted", dict(executed=False), "ambiguous_binding"),
+            ("matching head, null revision", dict(revision=None, executed=False), "ambiguous_binding"),
+            ("matching head, empty revision", dict(revision="", executed=False), "ambiguous_binding"),
+            ("matching head, matching revision", dict(revision="b1", executed=False), "ambiguous_binding"),
+            ("matching head, divergent revision", dict(revision="old", executed=False), "ambiguous_binding"),
+            ("matching head, blank revision", dict(revision=" ", executed=False), "ambiguous_binding"),
+            ("matching head, malformed revision", dict(revision=["old"], executed=False), "ambiguous_binding"),
+            ("matching head, divergent public evidence",
+             dict(revision="old", evidence="Different public evidence"), "ambiguous_binding"),
+            ("matching head, no execution conflict", dict(revision="old"), "ambiguous_binding"),
+            ("matching revision, divergent head", dict(head="old", revision="b1"), "ambiguous_binding"),
+            ("other head, revision omitted", dict(head="old", executed=False), "imported"),
+            ("other head, null revision", dict(head="old", revision=None, executed=False), "imported"),
+            ("other head, empty revision", dict(head="old", revision="", executed=False), "imported"),
+            ("other head, agreeing revision", dict(head="old", revision="old", executed=False), "imported"),
+            ("other head, malformed revision", dict(head="old", revision=["other"], executed=False), "imported"),
+            ("other head, divergent revision", dict(head="old", revision="other", executed=False), "imported"),
+            ("other PR", dict(pr="#199", revision="old", executed=False), "imported"),
+            ("other spec", dict(spec="#199", revision="old", executed=False), "imported"),
+            ("other attempt", dict(attempt=1, revision="old", executed=False), "imported"),
+        )
+        for name, changes, status in revision_replays:
+            contradictory = dict(review, id=" ", **changes)
+            for events in ([contradictory, review], [review, contradictory]):
+                with self.subTest(replay=name, first=events[0] is contradictory):
+                    check(events, status)
+
+        for identity in (dict(id="other-review"), dict(id=" ", duplicate_ids=["other-review"]),
+                         dict(id="round-orch"), dict(id=" ", duplicate_ids=["round-orch"])):
+            contradictory = dict(review, revision="old", executed=False, **identity)
+            for events in ([contradictory, review], [review, contradictory]):
+                with self.subTest(identity=identity, first=events[0] is contradictory):
+                    check(events, "ambiguous_binding")
 
         # An explicit bound PR can disambiguate a ticket with records from multiple PRs.
         no_pr_case = dict(case, pr=None, authorized_scope=dict(case["authorized_scope"], pr=None), handoffs=[])
