@@ -48,6 +48,16 @@ def pause_replay_ids(entry):
     return event_ids({"id": entry.get("id")}) or sorted(set(event_ids(entry)))
 
 
+def prefer_identified_work_binding(entry, replay):
+    # An unbound copy has no claim on the identity of an equivalent execution.
+    if entry.get("stage") in NON_EXECUTION_STAGES or event_ids(entry) or not event_ids(replay):
+        return
+    for field in ("ambiguous_binding", "conflicting_id"):
+        entry.pop(field, None)
+        if field in replay:
+            entry[field] = replay[field]
+
+
 def revisions_disagree(head, revision):
     return head not in (None, "") and revision not in (None, "") and revision != head
 
@@ -71,9 +81,11 @@ def conflicting_ids(entries, originals, normalize, expected_pr):
     """
     def snapshot(item):
         fields = {key: value for key, value in normalize(item).items() if key not in ("id", "duplicate_ids")}
-        if fields.get("stage") == "pause" and not revisions_disagree(fields.get("head"), fields.get("revision")):
-            revision = fields.pop("revision", None)
-            fields["head"] = fields.get("head") or revision or None
+        if fields.get("stage") == "pause":
+            fields.setdefault("attempt", 0)
+            if not revisions_disagree(fields.get("head"), fields.get("revision")):
+                revision = fields.pop("revision", None)
+                fields["head"] = fields.get("head") or revision or None
         return json.dumps(fields, sort_keys=True, default=str)
 
     originals = [item for item in originals if isinstance(item, dict)]

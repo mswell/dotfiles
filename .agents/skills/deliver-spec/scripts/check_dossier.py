@@ -10,8 +10,8 @@ sys.dont_write_bytecode = True
 from codex_usage import import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
 from stage_usage import (collapse_pause_replays, conflicting_ids, event_ids, is_dossier_comment, label,
-                         mark_collisions, pause_replay_ids, public_alias, revisions_disagree, stage_usage,
-                         usage_lines)
+                         mark_collisions, pause_replay_ids, prefer_identified_work_binding, public_alias,
+                         revisions_disagree, stage_usage, usage_lines)
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -705,6 +705,7 @@ def check_dossier(case, codex_window=None):
         if key in seen_keys:
             deduplicated += 1
             event = seen_keys[key]
+            prefer_identified_work_binding(event, entry)
             event["duplicate_ids"].extend([entry.get("id"), *aliases])
             if stage == "correction_outcome":
                 merge_correction_outcome_ids(event, entry)

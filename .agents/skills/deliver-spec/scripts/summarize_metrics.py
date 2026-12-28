@@ -16,7 +16,7 @@ from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correctio
                            reservation_is_unbound, select_executed_corrections)
 from codex_usage import import_window
 from stage_usage import (NON_EXECUTION_STAGES, collapse_pause_replays, conflicting_ids, event_ids, execution_usage,
-                         mark_collisions, public_alias, stage_usage, usage_lines)
+                         mark_collisions, prefer_identified_work_binding, public_alias, stage_usage, usage_lines)
 
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
@@ -609,6 +609,7 @@ def summarize_metrics(data, codex_window=None):
         aliases = list(aliases) if isinstance(aliases, list) else []
         if usage_key in usage_events:
             event = usage_events[usage_key]
+            prefer_identified_work_binding(event, clean_entry)
             if clean_entry.get("id") != event.get("id"):
                 aliases.append(clean_entry.get("id"))
             event["duplicate_ids"].extend(aliases)

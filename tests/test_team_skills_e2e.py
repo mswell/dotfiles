@@ -1464,6 +1464,25 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                              dict(interval_coverage="1/2", interval_excluded={"missing": 1},
                                   observed_ms=30, wall_ms=None, unclassified_ms=None))
 
+        complete_work = dict(interval_coverage="2/2", interval_excluded={}, observed_ms=100, wall_ms=100)
+        unbound = dict(review, id=None, ambiguous_binding=True)
+        for reviews in ([unbound, review], [review, unbound]):
+            with self.subTest(unbound_first=reviews[0] is unbound):
+                check_timing([*reviews, verification], samples, complete_work)
+
+        ambiguous = dict(unbound, duplicate_ids=[review["id"]])
+        for reviews in ([ambiguous, review], [review, ambiguous]):
+            with self.subTest(ambiguous_first=reviews[0] is ambiguous):
+                check_timing([*reviews, verification], samples,
+                             dict(interval_coverage="1/2", observed_ms=30, wall_ms=None))
+
+        conflicting_revision = dict(review, id=None, revision="old")
+        for reviews in ([conflicting_revision, review], [review, conflicting_revision]):
+            with self.subTest(unbound_revision_first=reviews[0] is conflicting_revision):
+                dossier = run("check_dossier", dict(case, comments=[*reviews, verification]))
+                timing = run("summarize_metrics", dict(dossier, local_usage=samples))["execution_usage"]
+                self.assertEqual({key: timing[key] for key in complete_work}, complete_work)
+
         for event, key in ((dict(pause, id="pause-1"), "pause-1"),
                            (dict(pause, id="pause-1", duplicate_ids=["", 42]), "42"),
                            (dict(pause, id=" ", duplicate_ids=["pause-alias"]), "pause-alias")):
@@ -1475,6 +1494,9 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         first = dict(pause, id=None, duplicate_ids=["pause-a"])
         second = dict(pause, id=None, duplicate_ids=["pause-b"])
         replay = dict(pause, id="pause-a")
+        legacy_replay = {key: value for key, value in replay.items() if key != "attempt"}
+        for pauses in ([first, legacy_replay], [legacy_replay, first]):
+            check_timing([review, verification, *pauses], dict(samples, **{"pause-a": stopped}), known_pause)
         check_timing([review, verification, first, second, replay],
                      dict(samples, **{"pause-a": stopped, "pause-b": sample([["pause", 400, 500]])}),
                      dict(pause_coverage="2/2", pause_excluded={}, observed_ms=100,
