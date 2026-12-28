@@ -5,7 +5,7 @@ import math
 import re
 from pathlib import Path
 
-from stage_usage import event_ids, is_dossier_comment, label
+from stage_usage import NON_EXECUTION_STAGES, event_ids, is_dossier_comment, label, revisions_disagree
 
 
 KEY_FIELDS = ("spec", "ticket", "stage", "revision", "attempt")
@@ -43,6 +43,16 @@ def matches_binding(item, entry, data, window):
             and (item.get("pr") or data.get("pr")) == (entry.get("pr") or data.get("pr"))
             and item.get("stage") == entry.get("stage")
             and type(attempt) is int and attempt == window["attempt"])
+
+
+def work_snapshot(item):
+    """Compare execution evidence independently of IDs and equivalent revision fields."""
+    snapshot = {key: value for key, value in item.items() if key not in ("id", "duplicate_ids")}
+    head, revision = snapshot.get("head"), snapshot.get("revision")
+    if not revisions_disagree(head, revision):
+        snapshot["head"] = head or revision
+        snapshot.pop("revision", None)
+    return json.dumps(snapshot, sort_keys=True)
 
 
 def bind(window, key, data, entries, originals, samples):
@@ -197,8 +207,12 @@ def bind_bounds(window, data, entries, originals, samples):
             attributable(item, data) for item in originals if set(event_ids(entry)).intersection(event_ids(item)))]
         # Deduplication may hide an original record that claims the same stage under another event.
         aliases = set(event_ids(candidates[0])) if len(candidates) == 1 else set()
-        rivals = [item for item in originals
-                  if claims(item) and attributable(item, data) and not aliases.intersection(event_ids(item))]
+        matching = [item for item in originals if claims(item) and attributable(item, data)]
+        rivals = [item for item in matching if aliases.isdisjoint(event_ids(item))]
+        # An ID-less copy of the bound work adds no separate claim. Preserve differing records.
+        if rivals and window["stage"] not in NON_EXECUTION_STAGES:
+            bound_snapshots = {work_snapshot(item) for item in matching if aliases.intersection(event_ids(item))}
+            rivals = [item for item in rivals if event_ids(item) or work_snapshot(item) not in bound_snapshots]
         problems = [problem for _, problem in copies if problem]
         if any(problem != "overlapping_bounds" for problem in problems):
             row["status"] = min(problem for problem in problems if problem != "overlapping_bounds")

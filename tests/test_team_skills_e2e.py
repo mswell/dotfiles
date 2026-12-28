@@ -1950,6 +1950,76 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(manual[0], ("delivery_review", "b1", 0, "manual_conflict", None))
         self.assertEqual(totals[("delivery_review", "b1", 0)], 220)
 
+    def test_installed_codex_bound_ignores_equivalent_work_without_an_event_id(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review = dict(case["comments"][0], id="round-orch")
+
+        def token_count(incoming, cached, outgoing):
+            counts = dict(input_tokens=incoming, cached_input_tokens=cached, output_tokens=outgoing)
+            return dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=counts)))
+
+        bound = dict(spec=review["spec"], ticket=review["ticket"], stage=review["stage"],
+                     revision=review["head"], attempt=review["attempt"], start=0, end=1)
+        stream = dict(id="fixture-stream", records=[token_count(20, 5, 4), token_count(100, 45, 14)], bounds=[bound])
+        window = self.write_json("codex-event-id.json", dict(version=2, streams=[stream]))
+
+        def run(script, data):
+            path = self.write_json("round.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path),
+                                        "--json", "--codex-window", str(window))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        def check(events, status):
+            dossier = run("check_dossier", dict(case, comments=events))
+            raw = run("summarize_metrics", dict(case, entries=events))
+            rebuilt = run("summarize_metrics", dossier)
+            expected_event = "round-orch" if status == "imported" else None
+            expected_tokens = 90 if status == "imported" else None
+            for name, report in [("dossier", dossier), ("raw", raw), ("rebuilt", rebuilt)]:
+                with self.subTest(report=name):
+                    usage = report["stage_usage"]
+                    self.assertEqual([(row["status"], row.get("event")) for row in usage["codex_import"]["bounds"]],
+                                     [(status, expected_event)])
+                    self.assertEqual({row["total_tokens"] for row in usage["rows"]}, {expected_tokens})
+                    if name != "dossier":
+                        self.assertEqual(report["execution_usage"]["total_tokens"], expected_tokens)
+
+        missing = {key: value for key, value in review.items() if key != "id"}
+        for event in (missing, *(dict(review, id=value, duplicate_ids=[value]) for value in (None, "", " \t"))):
+            with self.subTest(id=event.get("id"), has_id="id" in event):
+                check([event], "ambiguous_binding")
+                check([event, review], "imported")
+                check([review, event], "imported")
+
+        aliased = dict(review, id=" ", duplicate_ids=["round-orch"])
+        check([aliased], "imported")
+        for event, status in (
+            (aliased, "imported"),
+            (dict(review, id=None, revision=review["head"]), "imported"),
+            (dict(review, id=None, revision=""), "imported"),
+            (dict(review, id=None, revision=None), "imported"),
+            (dict(aliased, findings=["Conflicting evidence under the same alias"]), "ambiguous_binding"),
+            (dict(review, findings=["Conflicting evidence under the same ID"]), "ambiguous_binding"),
+            (dict(review, id="other-review", findings=["Other review evidence"]), "ambiguous_binding"),
+            (dict(aliased, duplicate_ids=["other-review"], findings=["Other review evidence"]), "ambiguous_binding"),
+        ):
+            with self.subTest(event=event):
+                check([event, review], status)
+                check([review, event], status)
+
+        # The checker retains the conflicting head in its output and marks that entry ambiguous.
+        # A raw claim to the bound revision still competes before that normalization.
+        contradictory = dict(review, id=None, head="old", revision="b1")
+        for events in ([contradictory, review], [review, contradictory]):
+            for script, field in (("check_dossier", "comments"), ("summarize_metrics", "entries")):
+                with self.subTest(script=script, contradictory_first=events[0] is contradictory):
+                    usage = run(script, dict(case, **{field: events}))["stage_usage"]
+                    self.assertEqual([row["status"] for row in usage["codex_import"]["bounds"]],
+                                     ["ambiguous_binding"])
+                    self.assertTrue(all(row["total_tokens"] is None for row in usage["rows"]))
+
     def test_execution_tree_keeps_child_of_unmeasured_execution(self):
         parent = dict(id="p", spec="#88", ticket="#201", stage="delivery_review", revision="b1")
         child = dict(parent, id="c", stage="verification")
