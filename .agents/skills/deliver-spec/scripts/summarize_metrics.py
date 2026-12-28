@@ -15,7 +15,7 @@ from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correctio
                            correction_usage_events, equivalence_key, merge_correction_outcome_ids,
                            reservation_is_unbound, select_executed_corrections)
 from codex_usage import import_window
-from plan_next_action import PROFILE_RISK_FLAGS, PROFILE_RISK_KINDS, recommend_profile
+from plan_next_action import PROFILE_RISK_FLAGS, PROFILE_RISK_KINDS, RIGOROUS_PROFILE_CHECKS, recommend_profile
 from stage_usage import (NON_EXECUTION_STAGES, collapse_pause_replays, conflicting_ids, event_ids, execution_usage,
                          mark_collisions, prefer_identified_work_binding, public_alias, stage_usage, usage_lines)
 from summarize_tool import unique_fields
@@ -525,8 +525,11 @@ def valid_profile_record(row):
     if (kind not in (*PROFILE_RISK_KINDS, "unknown")
             or discoveries != [flag for flag in PROFILE_RISK_FLAGS if flag in discoveries]):
         return False
+    if row["ticket"] is None and (row["risk"] != ["unknown"] or attempts != 0):
+        return False
     recommended = recommend_profile(kind, discoveries)
-    if bool(row["additional_checks"]) != (recommended == "Rigorous"):
+    expected_checks = list(RIGOROUS_PROFILE_CHECKS) if recommended == "Rigorous" else []
+    if row["additional_checks"] != expected_checks:
         return False
 
     has_comparison = bool({"scope", "metric", "repetitions", "gain"}.intersection(row))

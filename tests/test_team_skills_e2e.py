@@ -444,7 +444,7 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         self.assertEqual(run("--light")["profile"]["effective"], "Standard")
         self.assertEqual(run()["profile"]["reason"], "disabled")
         self.assertEqual(len(history.read_text().splitlines()), 7)
-        metrics = self.write_json("profile-metrics.json", dict(spec=snapshot["spec"], ticket=ticket["id"]))
+        metrics = self.write_json("profile-metrics.json", dict(spec=snapshot["spec"]))
 
         def observe(profile_history):
             report = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(metrics),
@@ -474,9 +474,12 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                         dict(effective="Standard", reason="simulation_only", gain=0)):
             with self.subTest(changes=changes):
                 assert_invalid_profile(dict(light, **changes))
-        for changes in (dict(risk=[]), dict(risk=["invalid-risk"]), dict(additional_checks=[])):
+        real_fallback = risk_fallback["profile"]
+        for changes in (dict(risk=[]), dict(risk=["invalid-risk"]), dict(additional_checks=[]),
+                        dict(additional_checks=real_fallback["additional_checks"][:1]),
+                        dict(additional_checks=["invalid-check"]), dict(ticket=None)):
             with self.subTest(fallback_changes=changes):
-                assert_invalid_profile(dict(risk_fallback["profile"], **changes))
+                assert_invalid_profile(dict(real_fallback, **changes))
         profile_summary = observe(history)
         self.assertEqual(profile_summary["observed"], ["Light", "Standard"])
         self.assertEqual(profile_summary["coverage"]["ratio"], "7/7")

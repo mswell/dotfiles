@@ -12,6 +12,7 @@ VALID_VERDICTS = ("PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE")
 VALID_CI_STATUSES = ("green", "pending", "failed", "unknown")
 PROFILE_RISK_KINDS = ("reversible_docs", "feature", "sensitive_migration")
 PROFILE_RISK_FLAGS = ("persistence", "permissions", "verifier_change")
+RIGOROUS_PROFILE_CHECKS = ("extend negative controls", "investigate failure paths", "deepen risk review")
 POST_MERGE_PROHIBITED_ACTIONS = (
     "auto_revert",
     "consume_closed_pr_attempts",
@@ -1979,7 +1980,7 @@ def simulate_profile(snapshot, ticket_id):
         "optional_steps": {
             "Light": ["shorten preparation and output", "focus optional investigations"],
             "Standard": ["retain usual preparation, investigation and review"],
-            "Rigorous": ["extend negative controls", "investigate failure paths", "deepen risk review"],
+            "Rigorous": list(RIGOROUS_PROFILE_CHECKS),
         }[profile],
         "mandatory_controls": [
             "one_ticket", "isolated_verification", "valid_ci_and_head", "base_reconciliation",
