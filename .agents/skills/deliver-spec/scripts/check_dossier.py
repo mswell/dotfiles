@@ -7,7 +7,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
-from codex_usage import import_window
+from codex_usage import dossier_replay_conflicts, import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
 from stage_usage import (collapse_pause_replays, conflicting_ids, event_ids, is_dossier_comment, label,
                          mark_collisions, pause_replay_ids, prefer_identified_work_binding, public_alias,
@@ -700,6 +700,8 @@ def check_dossier(case, codex_window=None):
         if stage in ("delivery_review", "verification") and comment.get("executed") is False:
             entry["executed"] = False
         key = equivalence_key(entry)
+        if stage in ("delivery_review", "verification") and expected_pr is None:
+            key = (key, entry.get("pr"))
         if unbound_reservation:
             key = (key, tuple(event_ids(entry)))
         if key in seen_keys:
@@ -780,6 +782,9 @@ def check_dossier(case, codex_window=None):
         "stage_usage": stage_usage(metered_events, samples, case.get("ticket"), status,
                                    corrections=corrections.values()),
     }
+    replay_conflicts = dossier_replay_conflicts(dossier_scope, metered_events, originals)
+    if replay_conflicts:
+        result["codex_replay_conflicts"] = replay_conflicts
     return result, []
 
 

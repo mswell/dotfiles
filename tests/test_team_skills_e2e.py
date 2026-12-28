@@ -1964,25 +1964,30 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         stream = dict(id="fixture-stream", records=[token_count(20, 5, 4), token_count(100, 45, 14)], bounds=[bound])
         window = self.write_json("codex-event-id.json", dict(version=2, streams=[stream]))
 
-        def run(script, data):
+        def run(script, data, codex_window):
             path = self.write_json("round.json", data)
-            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path),
-                                        "--json", "--codex-window", str(window))
+            args = ("--codex-window", str(codex_window)) if codex_window is not None else ()
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json", *args)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
-        def check(events, status):
-            dossier = run("check_dossier", dict(case, comments=events))
-            raw = run("summarize_metrics", dict(case, entries=events))
-            rebuilt = run("summarize_metrics", dossier)
+        def check(events, status, input_case=case, codex_window=window):
+            dossier = run("check_dossier", dict(input_case, comments=events), codex_window)
+            raw = run("summarize_metrics", dict(input_case, entries=events), codex_window)
+            rebuilt = run("summarize_metrics", dossier, codex_window)
+            archive = run("check_dossier", dict(input_case, comments=events), None)
+            rebuilt_archive = run("summarize_metrics", archive, codex_window)
+            self.assertNotIn("Different public evidence", json.dumps(archive))
             expected_event = "round-orch" if status == "imported" else None
             expected_tokens = 90 if status == "imported" else None
-            for name, report in [("dossier", dossier), ("raw", raw), ("rebuilt", rebuilt)]:
+            for name, report in (("dossier", dossier), ("raw", raw), ("rebuilt", rebuilt),
+                                 ("rebuilt_without_prior_import", rebuilt_archive)):
                 with self.subTest(report=name):
                     usage = report["stage_usage"]
                     self.assertEqual([(row["status"], row.get("event")) for row in usage["codex_import"]["bounds"]],
                                      [(status, expected_event)])
-                    self.assertEqual({row["total_tokens"] for row in usage["rows"]}, {expected_tokens})
+                    measured = [row["total_tokens"] for row in usage["rows"] if row["total_tokens"] is not None]
+                    self.assertEqual(measured, [90] if status == "imported" else [])
                     if name != "dossier":
                         self.assertEqual(report["execution_usage"]["total_tokens"], expected_tokens)
 
@@ -2000,6 +2005,12 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
             (dict(review, id=None, revision=review["head"]), "imported"),
             (dict(review, id=None, revision=""), "imported"),
             (dict(review, id=None, revision=None), "imported"),
+            (dict(review, id=None, executed=False), "ambiguous_binding"),
+            (dict(review, id="", evidence="Different public evidence"), "ambiguous_binding"),
+            (dict(review, id=" ", findings=["Different review findings"]), "ambiguous_binding"),
+            (dict(review, id=None, pr="#199", executed=False), "imported"),
+            (dict(review, id=None, ticket="#199", executed=False), "imported"),
+            (dict(review, id=None, spec="#199", executed=False), "imported"),
             (dict(aliased, findings=["Conflicting evidence under the same alias"]), "ambiguous_binding"),
             (dict(review, findings=["Conflicting evidence under the same ID"]), "ambiguous_binding"),
             (dict(review, id="other-review", findings=["Other review evidence"]), "ambiguous_binding"),
@@ -2009,16 +2020,29 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                 check([event, review], status)
                 check([review, event], status)
 
-        # The checker retains the conflicting head in its output and marks that entry ambiguous.
-        # A raw claim to the bound revision still competes before that normalization.
+        # A raw claim to the bound revision still competes after its head is normalized.
         contradictory = dict(review, id=None, head="old", revision="b1")
         for events in ([contradictory, review], [review, contradictory]):
-            for script, field in (("check_dossier", "comments"), ("summarize_metrics", "entries")):
-                with self.subTest(script=script, contradictory_first=events[0] is contradictory):
-                    usage = run(script, dict(case, **{field: events}))["stage_usage"]
-                    self.assertEqual([row["status"] for row in usage["codex_import"]["bounds"]],
-                                     ["ambiguous_binding"])
-                    self.assertTrue(all(row["total_tokens"] is None for row in usage["rows"]))
+            check(events, "ambiguous_binding")
+
+        # An explicit bound PR can disambiguate a ticket with records from multiple PRs.
+        no_pr_case = dict(case, pr=None, authorized_scope=dict(case["authorized_scope"], pr=None), handoffs=[])
+        pr_window = self.write_json("codex-event-pr.json", dict(
+            version=2, streams=[dict(stream, bounds=[dict(bound, pr=review["pr"])])]))
+        other_pr = dict(review, id=None, pr="#199", executed=False)
+        for events in ([other_pr, review], [review, other_pr]):
+            check(events, "ambiguous_binding", no_pr_case)
+            check(events, "imported", no_pr_case, pr_window)
+
+        # Verification evidence is compared with the same rules as delivery reviews.
+        verification = dict(case["comments"][1], id="round-orch")
+        verification_window = self.write_json("codex-verification.json", dict(
+            version=2, streams=[dict(stream, bounds=[dict(bound, stage="verification")])]))
+        for copy, expected in ((dict(verification, id=None), "imported"),
+                               (dict(verification, id=None, executed=False), "ambiguous_binding"),
+                               (dict(verification, id=None, evidence="Different verification"), "ambiguous_binding")):
+            for events in ([copy, verification], [verification, copy]):
+                check(events, expected, case, verification_window)
 
     def test_execution_tree_keeps_child_of_unmeasured_execution(self):
         parent = dict(id="p", spec="#88", ticket="#201", stage="delivery_review", revision="b1")

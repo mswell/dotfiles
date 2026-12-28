@@ -451,6 +451,8 @@ Each report binds a bound of its own spec (and ticket, for a single-ticket repor
 `stage_usage.codex_import.bounds` lists each bound's status: `imported` with its event, `pending` until the comment exists, `open`, `overlapping_bounds` for concurrent stages in one stream (any spec), `conflicting_streams` for re-exports that disagree, `ambiguous_binding` for several matching events, `conflicting_bounds` for different closed copies, an unresolved open copy beside them, or one stage claimed by two streams, `invalid_bounds` (also for every bound of a stream with a malformed export, for every bound when any export lacks an `id`, and for a stage with a malformed claim in any export), `invalid_counter` for resets or gaps, `manual_conflict` or `unverified_binding`.
 Identical copies of a bound or stream count once, so replaying after an interruption never adds usage.
 Only imported bounds contribute tokens.
+An equivalent work replay without a usable event ID can share the confirmed event, while contradictory evidence for the same round keeps the bound ambiguous.
+The checked dossier retains the scope of conflicting Codex work replays in `codex_replay_conflicts` so rebuilding metrics reaches the same decision even if the original comments or a previous import are unavailable.
 
 For the local metrics command, add optional `local_cohort` alongside `window` and `local_usage`.
 Supply the complete list of rounds for that window, including failures, each with a stable unique round ID, canonical spec, explicit final acceptance and measured whole-round cost including descendants.

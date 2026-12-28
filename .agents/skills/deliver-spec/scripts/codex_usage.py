@@ -9,6 +9,7 @@ from stage_usage import NON_EXECUTION_STAGES, event_ids, is_dossier_comment, lab
 
 
 KEY_FIELDS = ("spec", "ticket", "stage", "revision", "attempt")
+REPLAY_SCOPE_FIELDS = KEY_FIELDS + ("pr",)
 
 
 def counts(record):
@@ -99,6 +100,56 @@ def bind(window, key, data, entries, originals, samples):
         return None, reason
 
 
+def binding_evidence(window, data, entries, originals):
+    def claims(item):
+        return (isinstance(item, dict) and item.get("spec", data["spec"]) == window["spec"]
+                # Validation leaves rejected reservations with explicitly unknown execution.
+                and not (item.get("stage") == "correction_reservation"
+                         and item.get("executed", False) is None)
+                and item.get("ticket", data.get("ticket")) == window["ticket"]
+                and item.get("stage") == window["stage"]
+                and (item.get("revision") or item.get("head")) == window["revision"]
+                and type(item.get("attempt", 0)) is int and item.get("attempt", 0) == window["attempt"]
+                # PR scope holds with or without the optional author filter.
+                and (data.get("pr") is None or item.get("pr") is None or item["pr"] == data["pr"])
+                and (window.get("pr") is None or (item.get("pr") or data.get("pr")) == window["pr"]))
+
+    # An event counts only if every original record behind it belongs to this round.
+    candidates = [entry for entry in entries if claims(entry) and all(
+        attributable(item, data) for item in originals if set(event_ids(entry)).intersection(event_ids(item)))]
+    aliases = set(event_ids(candidates[0])) if len(candidates) == 1 else set()
+    matching = [item for item in originals if claims(item) and attributable(item, data)]
+    rivals = [item for item in matching if aliases.isdisjoint(event_ids(item))]
+    # An ID-less copy of the bound work adds no separate claim. Preserve differing records.
+    if rivals and window["stage"] not in NON_EXECUTION_STAGES:
+        bound_snapshots = {work_snapshot(item) for item in matching if aliases.intersection(event_ids(item))}
+        rivals = [item for item in rivals if event_ids(item) or work_snapshot(item) not in bound_snapshots]
+    return candidates, aliases, rivals
+
+
+def dossier_replay_conflicts(data, entries, originals):
+    """Retain round conflicts without retaining the original review snapshots."""
+    rounds = {}
+    for entry in entries:
+        stage, revision, attempt = entry["stage"], entry.get("head"), entry.get("attempt", 0)
+        if stage in NON_EXECUTION_STAGES or not label(revision) or not event_ids(entry):
+            continue
+        pr = entry.get("pr") or data.get("pr")
+        scope = (data["spec"], data["ticket"], stage, revision, attempt)
+        rounds[scope + (None,)] = None
+        # Other explicit PR values have no public per-entry representation.
+        if isinstance(pr, str) and (pr == data.get("pr") or re.fullmatch(r"#?[0-9]+", pr)):
+            rounds[scope + (pr,)] = None
+
+    conflicts = []
+    for scope in rounds:
+        round_scope = dict(zip(REPLAY_SCOPE_FIELDS, scope))
+        candidates, aliases, rivals = binding_evidence(round_scope, data, entries, originals)
+        if len(candidates) > 1 or (aliases and rivals):
+            conflicts.append(round_scope)
+    return conflicts
+
+
 def bind_bounds(window, data, entries, originals, samples):
     """Bind stage bounds recorded before their comments to the one matching confirmed event."""
     # Exports sharing a private stream id are one stream; a malformed export taints only its stream.
@@ -171,6 +222,9 @@ def bind_bounds(window, data, entries, originals, samples):
             groups.setdefault(json.dumps([item[field] for field in KEY_FIELDS]), []).append(
                 (dict(item, start=None, end=None, records=[], stream=None), "invalid_bounds"))
 
+    replay_conflicts = data.get("codex_replay_conflicts")
+    if not isinstance(replay_conflicts, list):
+        replay_conflicts = []
     report = []
     for copies in groups.values():
         window = copies[0][0]
@@ -189,30 +243,9 @@ def bind_bounds(window, data, entries, originals, samples):
                                 if type(item["start"]) is int and type(item["end"]) is int else None],
                                sort_keys=True) for item in closed}
 
-        def claims(item, window=window):
-            return (isinstance(item, dict) and item.get("spec", data["spec"]) == window["spec"]
-                    # Validation leaves rejected reservations with explicitly unknown execution.
-                    and not (item.get("stage") == "correction_reservation"
-                             and item.get("executed", False) is None)
-                    and item.get("ticket", data.get("ticket")) == window["ticket"]
-                    and item.get("stage") == window["stage"]
-                    and (item.get("revision") or item.get("head")) == window["revision"]
-                    and type(item.get("attempt", 0)) is int and item.get("attempt", 0) == window["attempt"]
-                    # PR scope holds with or without the optional author filter.
-                    and (data.get("pr") is None or item.get("pr") is None or item["pr"] == data["pr"])
-                    and (window.get("pr") is None or (item.get("pr") or data.get("pr")) == window["pr"]))
-
-        # An event counts only if every original record behind it belongs to this round.
-        candidates = [entry for entry in entries if claims(entry) and all(
-            attributable(item, data) for item in originals if set(event_ids(entry)).intersection(event_ids(item)))]
-        # Deduplication may hide an original record that claims the same stage under another event.
-        aliases = set(event_ids(candidates[0])) if len(candidates) == 1 else set()
-        matching = [item for item in originals if claims(item) and attributable(item, data)]
-        rivals = [item for item in matching if aliases.isdisjoint(event_ids(item))]
-        # An ID-less copy of the bound work adds no separate claim. Preserve differing records.
-        if rivals and window["stage"] not in NON_EXECUTION_STAGES:
-            bound_snapshots = {work_snapshot(item) for item in matching if aliases.intersection(event_ids(item))}
-            rivals = [item for item in rivals if event_ids(item) or work_snapshot(item) not in bound_snapshots]
+        candidates, aliases, rivals = binding_evidence(window, data, entries, originals)
+        replay_scope = {field: window.get(field) for field in REPLAY_SCOPE_FIELDS}
+        reconstructed_conflict = replay_scope in replay_conflicts
         problems = [problem for _, problem in copies if problem]
         if any(problem != "overlapping_bounds" for problem in problems):
             row["status"] = min(problem for problem in problems if problem != "overlapping_bounds")
@@ -224,7 +257,8 @@ def bind_bounds(window, data, entries, originals, samples):
             row["status"] = "conflicting_bounds"
         elif not candidates:
             row["status"] = "pending"
-        elif len(candidates) > 1 or rivals or candidates[0].get("ambiguous_binding") or not aliases:
+        elif (len(candidates) > 1 or rivals or reconstructed_conflict
+              or candidates[0].get("ambiguous_binding") or not aliases):
             row["status"] = "ambiguous_binding"
         else:
             key = event_ids(candidates[0])[0]
