@@ -13,7 +13,7 @@ from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correctio
                            correction_execution, correction_head, correction_is_from_other_pr,
                            correction_outcome_is_unbound, correction_replay_snapshot,
                            correction_usage_events, equivalence_key, merge_correction_outcome_ids,
-                           reservation_is_unbound)
+                           reservation_is_unbound, select_executed_corrections)
 from codex_usage import import_window
 from stage_usage import (NON_EXECUTION_STAGES, conflicting_ids, event_ids, execution_usage,
                          mark_collisions, public_alias, stage_usage, usage_lines)
@@ -467,7 +467,7 @@ def finding_attribution(entries, samples, regressions):
 def bind_correction(raw, entry, data, attempts):
     stage = raw.get("stage")
     ticket = as_clean_str(raw.get("ticket"))
-    attempt = raw.get("attempt", 0)
+    attempt = entry.setdefault("attempt", 0)
     scope = data.get("authorized_scope")
     scope_pr = scope.get("pr") if isinstance(scope, dict) else None
     expected_pr = data.get("pr") or scope_pr
@@ -479,6 +479,8 @@ def bind_correction(raw, entry, data, attempts):
         # A different PR or ticket cannot veto this attempt unless the replay shares an event ID.
         entry["ambiguous_binding"] = True
         return
+    if ticket is not None:
+        entry["ticket"] = ticket
     if stage == "correction_outcome":
         revision_only = (unscoped and is_nonempty_str(raw.get("revision"))
                          and not {"legacy", "head", "resulting_head", "input_head", "executed"}.intersection(raw)
@@ -492,14 +494,13 @@ def bind_correction(raw, entry, data, attempts):
             entry["head"] = entry["revision"]
         elif correction_outcome_is_unbound(raw, expected_pr):
             entry["ambiguous_binding"] = True
-        effective_head = correction_head(entry)
-        if effective_head is not None:
-            entry["head"] = effective_head
-        entry.setdefault("attempt", 0)
     elif reservation_is_unbound(raw, expected_pr):
         entry["executed"] = None
         entry["ambiguous_binding"] = True
         return
+    effective_head = correction_head(entry)
+    if effective_head is not None:
+        entry["head"] = effective_head
     if correction_execution(raw) is False:
         entry["executed"] = False
     if type(attempt) is int:
@@ -643,16 +644,13 @@ def summarize_metrics(data, codex_window=None):
     inconclusive_tickets = set()
 
     reserved_pairs = {}
-    executed_pairs = {}
     explicitly_interrupted_pairs = set()
     collisions = conflicting_ids(usage_events.values(), raw_entries, correction_replay_snapshot, scope_pr)
     ambiguous_ids = {
         key for entry in finding_entries if entry.get("ambiguous_binding") for key in event_ids(entry)
     }
-    ambiguous_attempts = set()
-    for pair, snapshots in correction_attempts.items():
+    for snapshots in correction_attempts.values():
         if correction_attempt_is_ambiguous(snapshots, collisions):
-            ambiguous_attempts.add(pair)
             for entry, _ in snapshots:
                 ambiguous_ids.update(event_ids(entry))
     ambiguous_ids.update(collisions)
@@ -660,6 +658,19 @@ def summarize_metrics(data, codex_window=None):
     for event in usage_events.values():
         if ambiguous_ids.intersection(event_ids(event)):
             event["ambiguous_binding"] = True
+
+    scope_ticket = data.get("ticket")
+
+    def in_usage_scope(entry):
+        return ((scope_pr is None or entry.get("pr") in (None, scope_pr))
+                and (scope_ticket is None or entry.get("ticket") in (None, scope_ticket)))
+
+    # Use validated snapshots so folding usage rows cannot turn a pending-only ID into execution evidence.
+    corrections = select_executed_corrections(
+        (entry for entry in finding_entries
+         if in_usage_scope(entry) and not ambiguous_ids.intersection(event_ids(entry))),
+        scope_pr,
+    )
 
     human_intervention_tickets = set()
     human_intervention_events = 0
@@ -709,27 +720,9 @@ def summarize_metrics(data, codex_window=None):
         if stage == "correction_reservation" and tid:
             pair = (tid, attempt if type(attempt) is int else 1)
             reserved_pairs[pair] = entry
-            if (pair in ambiguous_attempts or entry.get("ambiguous_binding")
-                    or ambiguous_ids.intersection(event_ids(entry))):
-                explicitly_interrupted_pairs.add(pair)
-            elif entry.get("executed") is True and is_nonempty_str(entry.get("resulting_head")):
-                executed_pairs.setdefault(pair, entry)
-            elif entry.get("executed") is False or disposition in ("interrupted", "stale", "blocked"):
-                explicitly_interrupted_pairs.add(pair)
-
         if stage == "correction_outcome" and tid:
             pair = (tid, attempt if type(attempt) is int else 1)
-            if (pair in ambiguous_attempts or entry.get("ambiguous_binding")
-                    or ambiguous_ids.intersection(event_ids(entry))
-                    or disposition in ("interrupted", "stale", "blocked")
-                    or entry.get("executed") is False):
-                explicitly_interrupted_pairs.add(pair)
-            elif disposition == "success" or (
-                entry.get("executed") is True
-                and (is_nonempty_str(entry.get("resulting_head")) or bool(rev))
-            ):
-                executed_pairs[pair] = entry
-            else:
+            if pair not in corrections:
                 explicitly_interrupted_pairs.add(pair)
 
         if stage in ("pause", "human_intervention") or entry.get("human_intervention") is True:
@@ -757,29 +750,18 @@ def summarize_metrics(data, codex_window=None):
         if has_passing_initial and not has_nonpassing_initial:
             first_pass_tickets.append(tid)
 
-    scope_ticket = data.get("ticket")
-    metered_events = correction_usage_events(
-        entry for entry in usage_events.values()
-        if (scope_pr is None or entry.get("pr") in (None, scope_pr))
-        and (scope_ticket is None or entry.get("ticket") in (None, scope_ticket))
-    )
-    for entry in metered_events:
-        if (entry.get("stage") == "correction_outcome" and not entry.get("ambiguous_binding")
-                and correction_execution(entry) is True):
-            pair = (as_clean_str(entry.get("ticket")), entry["attempt"])
-            if pair in executed_pairs:
-                executed_pairs[pair] = entry
+    metered_events = correction_usage_events(entry for entry in usage_events.values() if in_usage_scope(entry))
 
     # Interrupted reservations separated from executed corrections
     interrupted_pairs = sorted(
-        (pair for pair in reserved_pairs if pair not in executed_pairs),
+        (pair for pair in reserved_pairs if pair not in corrections),
         key=lambda p: (p[0], p[1] if isinstance(p[1], int) else 0),
     )
     for pair in sorted(
         explicitly_interrupted_pairs,
         key=lambda p: (p[0], p[1] if isinstance(p[1], int) else 0),
     ):
-        if pair not in executed_pairs and pair not in interrupted_pairs:
+        if pair not in corrections and pair not in interrupted_pairs:
             interrupted_pairs.append(pair)
 
     total_reservations = len(set(reserved_pairs.keys()) | set(interrupted_pairs))
@@ -823,7 +805,7 @@ def summarize_metrics(data, codex_window=None):
             extra={"affected_tickets": sorted(inconclusive_tickets)},
         ),
         "executed_corrections": make_ratio_metric(
-            numerator=len(executed_pairs),
+            numerator=len(corrections),
             denominator=verified_count,
             window=window,
             coverage=make_coverage(verified_count, total_tickets),
@@ -1089,8 +1071,9 @@ def summarize_metrics(data, codex_window=None):
         "delivery_outcome": delivery_outcome,
         "cost_per_accepted_spec": cohort_cost(data.get("local_cohort"), window),
         "finding_attribution": finding_attribution(finding_entries, data.get("local_findings"), all_regressions),
-        "execution_usage": execution_usage(metered_events, samples, executed_pairs.values()),
-        "stage_usage": stage_usage(metered_events, samples, data.get("ticket"), status),
+        "execution_usage": execution_usage(metered_events, samples, corrections.values()),
+        "stage_usage": stage_usage(metered_events, samples, data.get("ticket"), status,
+                                   corrections=corrections.values()),
         "post_acceptance_effect": post_acceptance_effect,
     }
 
@@ -1142,7 +1125,10 @@ def format_human_summary(report):
                          f"{event['kind']} {event['journey_id']} {event['impact']} ({event['evidence']})")
     runs = report["execution_usage"]
     lines.append(f"Executions {runs['executions']}, reservations {runs['reservations']}, "
-                 f"tokens {runs['total_tokens']} (coverage {runs['token_coverage']}), "
+                 f"tree tokens {runs['total_tokens']} (attributed {runs['attributed_tokens']}, "
+                 f"unattributed {runs['unattributed_tokens']}, coverage {runs['token_coverage']}), "
+                 f"counted tokens {runs['counted_tokens']}, by stage {runs['stage_tokens']}, "
+                 f"excluded {runs['excluded']}, "
                  f"wall_ms {runs['wall_ms']}, observed_ms {runs['observed_ms']}, "
                  f"activity_ms {runs['activity_ms']} (coverage {runs['interval_coverage']})")
     lines.extend(usage_lines(report["stage_usage"]))

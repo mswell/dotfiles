@@ -317,7 +317,10 @@ def correction_head(comment):
     if is_revision_label(revision):
         return revision
     resulting_head = comment.get("resulting_head")
-    if comment.get("stage") == "correction_outcome" and is_revision_label(resulting_head):
+    stage = comment.get("stage")
+    completed_reservation = (stage == "correction_reservation" and comment.get("executed") is True
+                             and correction_execution(comment) is True)
+    if (stage == "correction_outcome" or completed_reservation) and is_revision_label(resulting_head):
         return resulting_head
     return None
 
@@ -380,7 +383,10 @@ def reservation_is_unbound(comment, expected_pr):
 
 
 def correction_replay_snapshot(comment):
-    if comment.get("stage") != "correction_outcome":
+    stage = comment.get("stage")
+    result_only_reservation = (stage == "correction_reservation" and comment.get("head") is None
+                               and "revision" not in comment)
+    if stage != "correction_outcome" and not result_only_reservation:
         return comment
     head = correction_head(comment)
     if head is None or correction_revisions_conflict(comment, head):
@@ -473,32 +479,70 @@ def merge_correction_outcome_ids(entry, replay):
             entry["duplicate_ids"].append(current)
 
 
+def is_bound_correction_execution(entry):
+    return (entry.get("stage") == "correction_outcome"
+            and not entry.get("ambiguous_binding")
+            and correction_execution(entry) is True
+            and is_revision_label(correction_head(entry))
+            and is_nonempty_str(entry.get("ticket")))
+
+
+def fold_correction_aliases(snapshots):
+    # Keep the canonical record and all IDs for samples and children.
+    primary = min(snapshots, key=lambda entry: (entry.get("legacy") is True, str(entry.get("id"))))
+    aliases = {alias for entry in snapshots for alias in event_ids(entry)}
+    primary_ids = set(event_ids({"id": primary.get("id")}))
+    return dict(primary, duplicate_ids=sorted(aliases - primary_ids))
+
+
 def correction_usage_events(entries):
     """Coalesce bound outcomes of one execution after attempt and ID validation."""
     events = []
     groups = {}
     for entry in entries:
-        ticket = entry.get("ticket")
-        revision = correction_head(entry)
-        if (entry.get("stage") != "correction_outcome" or entry.get("ambiguous_binding")
-                or correction_execution(entry) is not True or not is_revision_label(revision)
-                or not is_nonempty_str(ticket)):
+        if not is_bound_correction_execution(entry):
             events.append(entry)
             continue
-        key = (ticket, entry.get("pr"), entry.get("attempt", 0), revision)
+        key = (entry["ticket"], entry.get("pr"), entry.get("attempt", 0), correction_head(entry))
         if key not in groups:
             groups[key] = (len(events), [])
             events.append(entry)
         groups[key][1].append(entry)
 
     for index, snapshots in groups.values():
-        if len(snapshots) < 2:
-            continue
-        # Prefer the canonical record for the bound event and keep every alias for samples and children.
-        primary = min(snapshots, key=lambda entry: (entry.get("legacy") is True, str(entry.get("id"))))
-        aliases = {alias for entry in snapshots for alias in event_ids(entry)}
-        events[index] = dict(primary, duplicate_ids=sorted(aliases - set(event_ids({"id": primary.get("id")}))))
+        if len(snapshots) > 1:
+            events[index] = fold_correction_aliases(snapshots)
     return events
+
+
+def select_executed_corrections(entries, expected_pr):
+    """Choose one proven execution per attempt, preferring the outcome to the reservation."""
+    groups = {}
+    for entry in entries:
+        stage = entry.get("stage")
+        if (stage not in CORRECTION_STAGES or entry.get("ambiguous_binding") or entry.get("conflicting_id")
+                or correction_execution(entry) is not True or not is_nonempty_str(entry.get("ticket"))):
+            continue
+        if stage == "correction_reservation":
+            resulting_head = entry.get("resulting_head")
+            if entry.get("executed") is not True or not is_revision_label(resulting_head):
+                continue
+        pair = (entry["ticket"], entry.get("attempt", 0))
+        groups.setdefault(pair, []).append(entry)
+
+    selected = {}
+    for pair, snapshots in groups.items():
+        outcomes = [entry for entry in snapshots if entry["stage"] == "correction_outcome"]
+        candidates = outcomes or snapshots
+        # A reservation's start revision and a correction outcome's revision may differ.
+        # Only the selected stage supplies parent identifiers.
+        bindings = {(entry.get("pr") or expected_pr, correction_head(entry)) for entry in candidates}
+        if len(bindings) != 1:
+            continue
+        if not outcomes and len({equivalence_key(entry) for entry in candidates}) != 1:
+            continue
+        selected[pair] = fold_correction_aliases(candidates)
+    return selected
 
 
 def equivalence_key(entry):
@@ -644,6 +688,8 @@ def check_dossier(case, codex_window=None):
                 entry["pr"] = expected_pr
             if "disposition" not in comment:
                 entry.pop("disposition")
+        if expected_pr is None and isinstance(comment.get("pr"), str) and re.fullmatch(r"#?[0-9]+", comment["pr"]):
+            entry["pr"] = comment["pr"]
         aliases = event_ids({"duplicate_ids": comment.get("duplicate_ids")})
         entry["duplicate_ids"].extend(aliases)
         if stage in ("delivery_review", "verification") and comment.get("executed") is False:
@@ -692,16 +738,20 @@ def check_dossier(case, codex_window=None):
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True
     metered_events = correction_usage_events(entries)
+    corrections = select_executed_corrections(entries, expected_pr)
     samples, status = import_window(codex_window, dossier_scope, metered_events, originals)
     historical_count = sum(1 for entry in entries if entry["historical"])
     current_count = len(entries) - historical_count
     legacy_count = sum(1 for entry in entries if entry["legacy"])
 
     public_scope_pr = expected_pr if isinstance(expected_pr, str) and re.fullmatch(r"#?[0-9]+", expected_pr) else None
+    reported_pr = case.get("pr") or public_scope_pr
+    if reported_pr is None and expected_pr is not None:
+        reported_pr = next((entry["pr"] for entry in entries if "pr" in entry), None)
     result = {
         "spec": case["spec"],
         "ticket": case["ticket"],
-        "pr": case.get("pr") or public_scope_pr or next((entry["pr"] for entry in entries if "pr" in entry), None),
+        "pr": reported_pr,
         "target_base": case["target_base"],
         "current_head": current_head,
         "verifier_isolation_available": verifier_isolation_available,
@@ -718,7 +768,8 @@ def check_dossier(case, codex_window=None):
         "merge_gate": merge_gate,
         "merge_gate_reason": merge_gate_reason,
         "entries": entries,
-        "stage_usage": stage_usage(metered_events, samples, case.get("ticket"), status),
+        "stage_usage": stage_usage(metered_events, samples, case.get("ticket"), status,
+                                   corrections=corrections.values()),
     }
     return result, []
 
