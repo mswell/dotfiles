@@ -1,5 +1,6 @@
 """Project local, per-event measurements without reading or publishing harness logs."""
 
+from collections import Counter
 import json
 import re
 
@@ -7,6 +8,7 @@ import re
 FIELDS = ("ticket", "attempt", "revision", "model", "source", "input_tokens", "cached_input_tokens",
           "output_tokens", "duration_ms", "total_tokens")
 NON_EXECUTION_STAGES = ("pause", "merge_intent", "correction_reservation", "correction_outcome")
+USAGE_SOURCES = ("harness", "manual", "fixture")
 
 
 def label(value):
@@ -38,33 +40,65 @@ def is_dossier_comment(comment, case, identities):
 def event_ids(entry):
     aliases = entry.get("duplicate_ids")
     events = [entry.get("id")] + (aliases if isinstance(aliases, list) else [])
-    return [str(key) for key in events if type(key) in (str, int)]
+    return [str(key) for key in events if type(key) in (str, int) and str(key).strip()]
 
 
-def conflicting_ids(entries, originals, normalize, expected_pr):
-    """IDs of events whose original snapshots disagree, across shared and merged IDs.
+def pause_replay_ids(entry):
+    # A pause without a primary ID can only share an identity through valid aliases.
+    return event_ids({"id": entry.get("id")}) or sorted(set(event_ids(entry)))
 
-    Identical content under different IDs is one event, and reports merge equivalent
-    records, so a conflict recorded under any alias must reach every alias regardless of
-    input order. Pending reservations can still resume.
-    """
-    def snapshot(item):
-        return json.dumps({key: value for key, value in normalize(item).items() if key not in ("id", "duplicate_ids")},
-                          sort_keys=True, default=str)
 
-    originals = [item for item in originals if isinstance(item, dict)]
-    links = [{("id", key) for key in event_ids(item)} for item in entries if isinstance(item, dict)]
-    links += [{("id", key) for key in event_ids(item)} | {("snapshot", snapshot(item))} for item in originals]
+def prefer_identified_work_binding(entry, replay):
+    # An unbound copy has no claim on the identity of an equivalent execution.
+    if entry.get("stage") in NON_EXECUTION_STAGES or event_ids(entry) or not event_ids(replay):
+        return
+    for field in ("ambiguous_binding", "conflicting_id"):
+        entry.pop(field, None)
+        if field in replay:
+            entry[field] = replay[field]
+
+
+def revisions_disagree(head, revision):
+    return head not in (None, "") and revision not in (None, "") and revision != head
+
+
+def linked_groups(links):
     groups = []
     for tokens in links:
         for group in [group for group in groups if group & tokens]:
             groups.remove(group)
             tokens |= group
         groups.append(tokens)
-    snapshots = {snapshot(item): item for item in originals}
+    return groups
+
+
+def conflicting_ids(entries, originals, normalize, expected_pr):
+    """IDs of events whose original snapshots disagree, across shared and merged IDs.
+
+    Reports can merge equivalent records, so a conflict recorded under any alias must
+    reach every alias regardless of input order. Pause events use their own IDs even
+    when their content matches. Pending reservations can still resume.
+    """
+    def snapshot(item):
+        fields = {key: value for key, value in normalize(item).items() if key not in ("id", "duplicate_ids")}
+        if fields.get("stage") == "pause":
+            fields.setdefault("attempt", 0)
+            if not revisions_disagree(fields.get("head"), fields.get("revision")):
+                revision = fields.pop("revision", None)
+                fields["head"] = fields.get("head") or revision or None
+        return json.dumps(fields, sort_keys=True, default=str)
+
+    originals = [item for item in originals if isinstance(item, dict)]
+    links = [{("id", key) for key in event_ids(item)} for item in entries if isinstance(item, dict)]
+    snapshots = {}
+    for item in originals:
+        pause_ids = pause_replay_ids(item) if item.get("stage") == "pause" else []
+        claim_key = (snapshot(item), tuple(pause_ids))
+        snapshots[claim_key] = item
+        links.append({("id", key) for key in event_ids(item)} | {("snapshot", claim_key)})
     conflicts = {}
-    for group in groups:
-        claims = [snapshots[value] for kind, value in group if kind == "snapshot"]
+    for group in linked_groups(links):
+        claims = {key[0]: snapshots[key] for kind, key in group if kind == "snapshot"}.values()
         ids = frozenset(value for kind, value in group if kind == "id")
         if any(item.get("conflicting_id") for item in claims) or incompatible_claims(claims, expected_pr):
             conflicts.update(dict.fromkeys(ids, ids))
@@ -95,6 +129,28 @@ def mark_collisions(entries, collisions):
             entry["conflicting_id"] = True
             entry["ambiguous_binding"] = True
             entry["duplicate_ids"] = sorted((group & visible) - set(event_ids({"id": entry.get("id")})))
+
+
+def collapse_pause_replays(entries):
+    """Keep distinct pauses and give explicitly linked copies one measurement."""
+    entries = list(entries)
+    links = ({("index", index)} | {("id", key) for key in event_ids(entry)}
+             for index, entry in enumerate(entries) if entry.get("stage") == "pause")
+    replays, skipped = {}, set()
+    for group in linked_groups(links):
+        indices = {index for kind, index in group if kind == "index"}
+        if len(indices) == 1:
+            continue
+        primary = min(indices)
+        skipped.update(indices - {primary})
+        ids = {key for kind, key in group if kind == "id"}
+        original_ids = set(event_ids({"id": entries[primary].get("id")}))
+        merged = dict(entries[primary], duplicate_ids=sorted(ids - original_ids))
+        for field in ("conflicting_id", "ambiguous_binding"):
+            if any(entries[index].get(field) for index in indices):
+                merged[field] = True
+        replays[primary] = merged
+    return [replays.get(index, entry) for index, entry in enumerate(entries) if index not in skipped]
 
 
 def collapse_collisions(entries):
@@ -205,7 +261,7 @@ def stage_usage(entries, samples, ticket=None, codex_status=None, *, corrections
         record("attempt", attempt, type(attempt) is int and attempt >= 0)
         record("revision", revision, label(revision))
         record("model", sample.get("model"), public_alias(sample.get("model")))
-        record("source", sample.get("source"), sample.get("source") in ("harness", "manual", "fixture"))
+        record("source", sample.get("source"), sample.get("source") in USAGE_SOURCES)
         for field in ("input_tokens", "cached_input_tokens", "output_tokens", "duration_ms"):
             value = sample.get(field)
             record(field, value, type(value) is int and value >= 0)
@@ -250,6 +306,90 @@ def union_ms(intervals):
         total += max(0, stop - max(start, end))
         end = max(end, stop)
     return total
+
+
+def timing_gap(sample, binding_reason, groups):
+    if not sample:
+        return binding_reason
+    if "intervals_ms" not in sample:
+        return "missing_intervals"
+    if "interval_clock" in sample and not label(sample["interval_clock"]):
+        return "invalid_clock"
+    intervals = sample["intervals_ms"]
+    if not isinstance(intervals, list) or not intervals or not all(
+        isinstance(span, list) and len(span) == 3 and isinstance(span[0], str)
+        and span[0] in groups and type(span[1]) is int and type(span[2]) is int
+        and 0 <= span[1] <= span[2] for span in intervals
+    ):
+        return "invalid_intervals"
+    return None
+
+
+def collect_timing(observations, kinds, sources):
+    groups = {kind: [] for kind in kinds}
+    clocks, excluded = set(), Counter()
+    for sample, binding_reason in observations:
+        gap = timing_gap(sample, binding_reason, groups)
+        if gap:
+            excluded[gap] += 1
+            continue
+        clocks.add(sample.get("interval_clock"))
+        source = sample.get("source")
+        if source not in USAGE_SOURCES:
+            source = "unknown"
+        sources[source] += 1
+        for kind, start, end in sample["intervals_ms"]:
+            groups[kind].append((start, end))
+    return groups, clocks, dict(excluded)
+
+
+def has_ambiguous_timing_binding(entry):
+    return (entry.get("ambiguous_binding")
+            or revisions_disagree(entry.get("head"), entry.get("revision")))
+
+
+def timing_usage(entries, runs, samples, observations, ids, invalid):
+    work_observations = list(observations)
+    for index, run in enumerate(runs):
+        if index in invalid:
+            work_observations[index] = {}, "duplicate_id"
+        elif has_ambiguous_timing_binding(run):
+            work_observations[index] = {}, "ambiguous_binding"
+    pause_events = [entry for entry in entries if entry.get("stage") == "pause"]
+    pause_observations = (
+        ({}, "ambiguous_binding") if has_ambiguous_timing_binding(entry) else measurement(entry, samples, runs, ids)
+        for entry in pause_events
+    )
+    sources = Counter()
+    activities, work_clocks, work_excluded = collect_timing(work_observations, ("active", "tool", "ci"), sources)
+    pauses, pause_clocks, pause_excluded = collect_timing(pause_observations, ("pause",), sources)
+    timed = len(runs) - sum(work_excluded.values())
+    timed_pauses = len(pause_events) - sum(pause_excluded.values())
+
+    clocks = work_clocks | pause_clocks
+    clock_status = {0: "missing", 1: "shared"}.get(len(clocks), "incompatible")
+    if clocks == {None}:
+        clock_status = "legacy_assumed_shared"
+    spans = [span for group in activities.values() for span in group]
+    pause_spans = pauses["pause"]
+    classified = spans + pause_spans
+    wall = None
+    if len(clocks) == 1 and spans and timed == len(runs):
+        wall = max(stop for _, stop in classified) - min(start for start, _ in classified)
+    return {
+        "interval_coverage": f"{timed}/{len(runs)}",
+        "interval_excluded": work_excluded,
+        "pause_coverage": f"{timed_pauses}/{len(pause_events)}",
+        "pause_excluded": pause_excluded,
+        "clock_status": clock_status,
+        "timing_sources": dict(sources),
+        "activity_ms": {kind: union_ms(group) if len(work_clocks) == 1 and group else None
+                        for kind, group in activities.items()},
+        "observed_ms": union_ms(spans) if len(work_clocks) == 1 else None,
+        "pause_ms": union_ms(pause_spans) if len(pause_clocks) == 1 else None,
+        "wall_ms": wall,
+        "unclassified_ms": wall - union_ms(classified) if wall is not None else None,
+    }
 
 
 def execution_usage(entries, samples, corrections):
@@ -358,20 +498,6 @@ def execution_usage(entries, samples, corrections):
     for reason in reasons.values():
         excluded[reason] = excluded.get(reason, 0) + 1
 
-    activities = {"active": [], "tool": [], "ci": []}
-    timed = 0
-    for index, sample in enumerate(measurements):
-        intervals = sample.get("intervals_ms")
-        if index not in invalid and isinstance(intervals, list) and intervals and all(
-            isinstance(span, list) and len(span) == 3 and isinstance(span[0], str)
-            and span[0] in activities and type(span[1]) is int and type(span[2]) is int
-            and 0 <= span[1] <= span[2] for span in intervals
-        ):
-            timed += 1
-            for kind, start, end in intervals:
-                activities[kind].append((start, end))
-
-    spans = [span for group in activities.values() for span in group]
     return {
         "executions": len(runs), "reservations": reservations,
         "total_tokens": tokens if runs and counted == len(runs) else None,
@@ -382,8 +508,5 @@ def execution_usage(entries, samples, corrections):
         "stage_tokens": stage_tokens,
         "excluded": excluded,
         "token_coverage": f"{counted}/{len(runs)}",
-        "interval_coverage": f"{timed}/{len(runs)}",
-        "activity_ms": {key: union_ms(group) if group else None for key, group in activities.items()},
-        "observed_ms": union_ms(spans) if spans else None,
-        "wall_ms": max(stop for _, stop in spans) - min(spans)[0] if spans and timed == len(runs) else None,
+        **timing_usage(entries, runs, samples, observations, ids, invalid),
     }

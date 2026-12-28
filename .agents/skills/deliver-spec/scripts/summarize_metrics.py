@@ -15,8 +15,8 @@ from check_dossier import (CORRECTION_STAGES, MAX_CORRECTION_ATTEMPTS, correctio
                            correction_usage_events, equivalence_key, merge_correction_outcome_ids,
                            reservation_is_unbound, select_executed_corrections)
 from codex_usage import import_window
-from stage_usage import (NON_EXECUTION_STAGES, conflicting_ids, event_ids, execution_usage,
-                         mark_collisions, public_alias, stage_usage, usage_lines)
+from stage_usage import (NON_EXECUTION_STAGES, collapse_pause_replays, conflicting_ids, event_ids, execution_usage,
+                         mark_collisions, prefer_identified_work_binding, public_alias, stage_usage, usage_lines)
 
 
 VALID_VERDICTS = frozenset({"PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"})
@@ -609,6 +609,7 @@ def summarize_metrics(data, codex_window=None):
         aliases = list(aliases) if isinstance(aliases, list) else []
         if usage_key in usage_events:
             event = usage_events[usage_key]
+            prefer_identified_work_binding(event, clean_entry)
             if clean_entry.get("id") != event.get("id"):
                 aliases.append(clean_entry.get("id"))
             event["duplicate_ids"].extend(aliases)
@@ -750,7 +751,9 @@ def summarize_metrics(data, codex_window=None):
         if has_passing_initial and not has_nonpassing_initial:
             first_pass_tickets.append(tid)
 
-    metered_events = correction_usage_events(entry for entry in usage_events.values() if in_usage_scope(entry))
+    metered_events = correction_usage_events(
+        collapse_pause_replays(entry for entry in usage_events.values() if in_usage_scope(entry)),
+    )
 
     # Interrupted reservations separated from executed corrections
     interrupted_pairs = sorted(
@@ -1130,7 +1133,11 @@ def format_human_summary(report):
                  f"counted tokens {runs['counted_tokens']}, by stage {runs['stage_tokens']}, "
                  f"excluded {runs['excluded']}, "
                  f"wall_ms {runs['wall_ms']}, observed_ms {runs['observed_ms']}, "
-                 f"activity_ms {runs['activity_ms']} (coverage {runs['interval_coverage']})")
+                 f"activity_ms {runs['activity_ms']} (coverage {runs['interval_coverage']}, "
+                 f"excluded {runs['interval_excluded']}), "
+                 f"pause_ms {runs['pause_ms']} (coverage {runs['pause_coverage']}, excluded {runs['pause_excluded']}), "
+                 f"unclassified_ms {runs['unclassified_ms']}, clock {runs['clock_status']}, "
+                 f"timing sources {runs['timing_sources']}")
     lines.extend(usage_lines(report["stage_usage"]))
     return "\n".join(lines)
 

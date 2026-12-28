@@ -1244,6 +1244,264 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         report = run("summarize_metrics", dict(reconstructed, local_usage=scoped_usage), expect_unattributed=False)
         self.assertEqual(report["execution_usage"]["total_tokens"], 107)
 
+    def test_installed_timing_distinguishes_observed_work_and_explicit_pauses_on_resume(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review, verification = case["comments"]
+        pause = {key: review[key] for key in ("author", "spec", "ticket", "pr", "head")}
+        pause.update(id="pause-1", stage="pause", attempt=0, reason="Documented pause")
+        reservation = dict(pause, id="reservation", stage="correction_reservation", attempt=1)
+        resumed = dict(verification, id="verify-b2", head="b2", attempt=1)
+        clock = "private-clock-origin"
+
+        def sample(head, spans, source="fixture"):
+            return dict(revision=head, interval_clock=clock, source=source, intervals_ms=spans)
+
+        usage = {
+            review["id"]: sample("b1", [["active", 0, 30], ["ci", 30, 80]]),
+            verification["id"]: sample("b1", [["tool", 70, 100]]),
+            "pause-1": sample("b1", [["pause", 110, 140]], "manual"),
+            "reservation": sample("b1", [["active", 100, 200]], "fixture"),
+            "verify-b2": sample("b2", [["active", 180, 200]]),
+        }
+
+        def run(script, data, *options):
+            path = self.write_json("timing-round.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn(clock, result.stdout)
+            return result.stdout
+
+        def metrics(data, local_usage=usage):
+            return json.loads(run("summarize_metrics", dict(data, local_usage=local_usage), "--json"))
+
+        initial = dict(case, entries=[review, verification])
+        timing = metrics(initial)["execution_usage"]
+        self.assertEqual((timing["observed_ms"], timing["wall_ms"]), (100, 100))
+        self.assertEqual(timing["activity_ms"], {"active": 30, "tool": 30, "ci": 50})
+        self.assertIsNone(timing["pause_ms"])
+        self.assertEqual(timing["unclassified_ms"], 0)
+
+        events = [review, verification, pause, reservation, resumed]
+        replay = [*events, dict(review, id="review-replay"), dict(pause, duplicate_ids=["pause-alias"])]
+        replay_samples = dict(usage, **{"review-replay": usage[review["id"]], "pause-alias": usage["pause-1"]})
+        direct = dict(case, current_head="b2", entries=replay)
+        dossier = json.loads(run("check_dossier", dict(case, current_head="b2", comments=replay), "--json"))
+        baseline = metrics(dict(case, current_head="b2", entries=events))
+
+        for data in (direct, dossier):
+            with self.subTest(reconstructed=data is dossier):
+                report = metrics(data, replay_samples)
+                timing = report["execution_usage"]
+                self.assertEqual(timing, baseline["execution_usage"])
+                self.assertEqual((timing["wall_ms"], timing["observed_ms"]), (200, 120))
+                self.assertEqual((timing["pause_ms"], timing["unclassified_ms"]), (30, 50))
+                self.assertEqual(timing["activity_ms"], {"active": 50, "tool": 30, "ci": 50})
+                self.assertEqual((timing["executions"], timing["reservations"]), (3, 1))
+                self.assertEqual((timing["interval_coverage"], timing["pause_coverage"]), ("3/3", "1/1"))
+                self.assertEqual(timing["timing_sources"], {"fixture": 3, "manual": 1})
+                self.assertEqual(timing["clock_status"], "shared")
+                self.assertEqual(report["delivery_outcome"]["executed_corrections"]["numerator"], 0)
+                text_report = run("summarize_metrics", dict(data, local_usage=replay_samples))
+                for item in ("wall_ms 200", "observed_ms 120", "pause_ms 30", "unclassified_ms 50"):
+                    self.assertIn(item, text_report)
+
+    def test_installed_timing_preserves_independent_evidence_with_incompatible_clocks(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review, verification = case["comments"]
+        pause = {key: review[key] for key in ("author", "spec", "ticket", "pr", "head")}
+        pause.update(id="pause", stage="pause", attempt=0)
+        work1 = dict(revision="b1", intervals_ms=[["active", 0, 30]], duration_ms=30)
+        work2 = dict(revision="b1", intervals_ms=[["ci", 70, 100]], duration_ms=30)
+        stopped = dict(revision="b1", intervals_ms=[["pause", 40, 50]])
+        data = dict(case, entries=[review, verification, pause])
+
+        def report(first, second, third):
+            usage = {review["id"]: first, verification["id"]: second, "pause": third}
+            path = self.write_json("clock-round.json", dict(data, local_usage=usage))
+            result = self.run_installed("deliver-spec", "scripts/summarize_metrics.py", str(path), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for private_clock in ("private-clock-a", "private-clock-b"):
+                self.assertNotIn(private_clock, result.stdout)
+            return json.loads(result.stdout)["execution_usage"]
+
+        first = dict(work1, interval_clock="private-clock-a")
+        second = dict(work2, interval_clock="private-clock-a")
+        separate_pause = dict(stopped, interval_clock="private-clock-b")
+        for label, inputs, expected in [
+            ("legacy", (work1, work2, stopped), ("legacy_assumed_shared", 100, 60, 10, 30)),
+            ("gap", (first, second, {}), ("shared", 100, 60, None, 40)),
+            ("different pause clock", (first, second, separate_pause), ("incompatible", None, 60, 10, None)),
+            ("different work clocks", (first, dict(second, interval_clock="private-clock-b"), separate_pause),
+             ("incompatible", None, None, 10, None)),
+            ("mixed legacy and declared", (work1, second, separate_pause), ("incompatible", None, None, 10, None)),
+            ("work and pause overlap", (first, second, dict(first, intervals_ms=[["pause", 20, 50]])),
+             ("shared", 100, 60, 30, 20)),
+        ]:
+            with self.subTest(label=label):
+                result = report(*inputs)
+                fields = ("clock_status", "wall_ms", "observed_ms", "pause_ms", "unclassified_ms")
+                self.assertEqual(tuple(result[field] for field in fields), expected)
+
+        for work, reason in [
+            (dict(revision="b1", duration_ms=30), "missing_intervals"),
+            (dict(second, interval_clock=None), "invalid_clock"),
+            (dict(second, intervals_ms=[["ci", False, 100]]), "invalid_intervals"),
+            (dict(second, intervals_ms=[["pause", 70, 100]]), "invalid_intervals"),
+            (dict(second, revision="old"), "unverified_revision"),
+        ]:
+            with self.subTest(reason=reason):
+                result = report(first, work, dict(first, intervals_ms=[["pause", 40, 50]]))
+                self.assertEqual((result["observed_ms"], result["pause_ms"]), (30, 10))
+                self.assertIsNone(result["wall_ms"])
+                self.assertIsNone(result["unclassified_ms"])
+                self.assertEqual(result["interval_coverage"], "1/2")
+                self.assertEqual(result["interval_excluded"], {reason: 1})
+
+    def test_installed_timing_preserves_distinct_pause_events_and_rejects_revision_conflicts(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review, verification = case["comments"]
+        pause = {key: review[key] for key in ("author", "spec", "ticket", "pr", "head")}
+        pause.update(id="pause-1", stage="pause", attempt=0, reason="private-pause-reason")
+        second_pause = dict(pause, id="pause-2")
+        aliased_pause = dict(pause, duplicate_ids=["pause-alias"])
+        alias = dict(pause, id="pause-alias")
+        revision_only_pause = dict(pause, revision=pause["head"])
+        revision_only_pause.pop("head")
+        wrong_pause = dict(second_pause, revision="old")
+        wrong_review = dict(review, revision="old")
+        samples = {
+            review["id"]: dict(revision="b1", intervals_ms=[["active", 0, 10]]),
+            verification["id"]: dict(revision="b1", intervals_ms=[["ci", 90, 100]]),
+            "pause-1": dict(revision="b1", intervals_ms=[["pause", 10, 30]]),
+            "pause-2": dict(revision="b1", intervals_ms=[["pause", 50, 80]]),
+        }
+
+        def run(script, data):
+            path = self.write_json("pause-binding.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("private-pause-reason", result.stdout)
+            return json.loads(result.stdout)
+
+        for events, local_usage, expected in [
+            ([review, verification, pause, second_pause, dict(pause)], samples, ("2/2", 20, 50, 30)),
+            ([review, verification, pause, second_pause, dict(pause, reason="Changed reason")],
+             samples, ("1/2", 20, 30, 50)),
+            ([review, verification, alias, aliased_pause], dict(samples, **{"pause-alias": samples["pause-1"]}),
+             ("1/1", 20, 20, 60)),
+            ([review, verification, aliased_pause, alias], dict(samples, **{"pause-alias": samples["pause-2"]}),
+             ("0/1", 20, None, 80)),
+            ([review, verification, pause, dict(pause, evidence="Conflicting evidence")], samples,
+             ("0/1", 20, None, 80)),
+            ([dict(review, revision=None), verification, dict(pause, revision=None)], samples,
+             ("1/1", 20, 20, 60)),
+            ([dict(review, revision=""), verification, dict(pause, revision="")], samples,
+             ("1/1", 20, 20, 60)),
+            ([review, verification, revision_only_pause], samples, ("1/1", 20, 20, 60)),
+            ([review, verification, revision_only_pause, dict(pause, revision=None)], samples,
+             ("1/1", 20, 20, 60)),
+            ([review, verification, dict(aliased_pause, revision=None), dict(alias, revision="b1")], samples,
+             ("1/1", 20, 20, 60)),
+            ([review, verification, pause, wrong_pause], dict(samples, **{
+                "pause-2": dict(samples["pause-2"], revision="old"),
+            }), ("1/2", 20, 20, 60)),
+            ([wrong_review, verification, pause], dict(samples, **{
+                review["id"]: dict(samples[review["id"]], revision="old"),
+            }), ("1/1", 10, 20, None)),
+        ]:
+            dossier = run("check_dossier", dict(case, comments=events))
+            for data in (dict(case, entries=events), dossier):
+                with self.subTest(expected=expected, reconstructed=data is dossier):
+                    timing = run("summarize_metrics", dict(data, local_usage=local_usage))["execution_usage"]
+                    fields = ("pause_coverage", "observed_ms", "pause_ms", "unclassified_ms")
+                    self.assertEqual(tuple(timing[field] for field in fields), expected)
+
+    def test_installed_timing_requires_an_attributable_event_id(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review, verification = case["comments"]
+        pause = {key: review[key] for key in ("author", "spec", "ticket", "pr", "head")}
+        pause.update(stage="pause", attempt=0)
+
+        def sample(spans):
+            return dict(revision="b1", interval_clock="fixture-clock", intervals_ms=spans)
+
+        work = sample([["active", 0, 30], ["ci", 30, 80]])
+        samples = {
+            review["id"]: work,
+            verification["id"]: sample([["tool", 70, 100]]),
+        }
+
+        def run(script, data):
+            path = self.write_json("timing-event-id.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        def check_timing(events, local_usage, expected):
+            dossier = run("check_dossier", dict(case, comments=events))
+            for data in (dict(case, entries=events), dossier):
+                with self.subTest(reconstructed=data is dossier):
+                    timing = run("summarize_metrics", dict(data, local_usage=local_usage))["execution_usage"]
+                    self.assertEqual({key: timing[key] for key in expected}, expected)
+
+        unknown_pause = dict(pause_coverage="0/1", pause_excluded={"missing": 1},
+                             observed_ms=100, wall_ms=100, pause_ms=None, unclassified_ms=0)
+        known_pause = dict(pause_coverage="1/1", pause_excluded={},
+                           observed_ms=100, wall_ms=300, pause_ms=100, unclassified_ms=100)
+        stopped = sample([["pause", 200, 300]])
+        for malformed in (None, "", " \t"):
+            with self.subTest(malformed_id=malformed):
+                event = dict(pause, id=malformed, duplicate_ids=[malformed])
+                check_timing([review, verification, event],
+                             dict(samples, **{str(malformed): stopped}), unknown_pause)
+                check_timing([dict(review, id=malformed, duplicate_ids=[malformed]), verification],
+                             {verification["id"]: samples[verification["id"]], str(malformed): work},
+                             dict(interval_coverage="1/2", interval_excluded={"missing": 1},
+                                  observed_ms=30, wall_ms=None, unclassified_ms=None))
+
+        complete_work = dict(interval_coverage="2/2", interval_excluded={}, observed_ms=100, wall_ms=100)
+        unbound = dict(review, id=None, ambiguous_binding=True)
+        for reviews in ([unbound, review], [review, unbound]):
+            with self.subTest(unbound_first=reviews[0] is unbound):
+                check_timing([*reviews, verification], samples, complete_work)
+
+        ambiguous = dict(unbound, duplicate_ids=[review["id"]])
+        for reviews in ([ambiguous, review], [review, ambiguous]):
+            with self.subTest(ambiguous_first=reviews[0] is ambiguous):
+                check_timing([*reviews, verification], samples,
+                             dict(interval_coverage="1/2", observed_ms=30, wall_ms=None))
+
+        conflicting_revision = dict(review, id=None, revision="old")
+        for reviews in ([conflicting_revision, review], [review, conflicting_revision]):
+            with self.subTest(unbound_revision_first=reviews[0] is conflicting_revision):
+                dossier = run("check_dossier", dict(case, comments=[*reviews, verification]))
+                timing = run("summarize_metrics", dict(dossier, local_usage=samples))["execution_usage"]
+                self.assertEqual({key: timing[key] for key in complete_work}, complete_work)
+
+        for event, key in ((dict(pause, id="pause-1"), "pause-1"),
+                           (dict(pause, id="pause-1", duplicate_ids=["", 42]), "42"),
+                           (dict(pause, id=" ", duplicate_ids=["pause-alias"]), "pause-alias")):
+            with self.subTest(event=event):
+                check_timing([review, verification, event],
+                             dict(samples, **{key: stopped, "": sample([["pause", 300, 400]])}),
+                             known_pause)
+
+        first = dict(pause, id=None, duplicate_ids=["pause-a"])
+        second = dict(pause, id=None, duplicate_ids=["pause-b"])
+        replay = dict(pause, id="pause-a")
+        legacy_replay = {key: value for key, value in replay.items() if key != "attempt"}
+        for pauses in ([first, legacy_replay], [legacy_replay, first]):
+            check_timing([review, verification, *pauses], dict(samples, **{"pause-a": stopped}), known_pause)
+        check_timing([review, verification, first, second, replay],
+                     dict(samples, **{"pause-a": stopped, "pause-b": sample([["pause", 400, 500]])}),
+                     dict(pause_coverage="2/2", pause_excluded={}, observed_ms=100,
+                          wall_ms=500, pause_ms=200, unclassified_ms=200))
+
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
         case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))
@@ -1691,6 +1949,149 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
         manual, totals, _, _ = replay([ours], local_usage={"123": sample})
         self.assertEqual(manual[0], ("delivery_review", "b1", 0, "manual_conflict", None))
         self.assertEqual(totals[("delivery_review", "b1", 0)], 220)
+
+    def test_installed_codex_bound_ignores_equivalent_work_without_an_event_id(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review = dict(case["comments"][0], id="round-orch")
+
+        def token_count(incoming, cached, outgoing):
+            counts = dict(input_tokens=incoming, cached_input_tokens=cached, output_tokens=outgoing)
+            return dict(type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=counts)))
+
+        bound = dict(spec=review["spec"], ticket=review["ticket"], stage=review["stage"],
+                     revision=review["head"], attempt=review["attempt"], start=0, end=1)
+        stream = dict(id="fixture-stream", records=[token_count(20, 5, 4), token_count(100, 45, 14)], bounds=[bound])
+        window = self.write_json("codex-event-id.json", dict(version=2, streams=[stream]))
+
+        def run(script, data, codex_window):
+            path = self.write_json("round.json", data)
+            args = ("--codex-window", str(codex_window)) if codex_window is not None else ()
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json", *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        def check(events, status, input_case=case, codex_window=window):
+            dossier = run("check_dossier", dict(input_case, comments=events), codex_window)
+            raw = run("summarize_metrics", dict(input_case, entries=events), codex_window)
+            rebuilt = run("summarize_metrics", dossier, codex_window)
+            archive = run("check_dossier", dict(input_case, comments=events), None)
+            rebuilt_archive = run("summarize_metrics", archive, codex_window)
+            self.assertNotIn("Different public evidence", json.dumps(archive))
+            expected_event = "round-orch" if status == "imported" else None
+            expected_tokens = 90 if status == "imported" else None
+            for name, report in (("dossier", dossier), ("raw", raw), ("rebuilt", rebuilt),
+                                 ("rebuilt_without_prior_import", rebuilt_archive)):
+                with self.subTest(report=name):
+                    usage = report["stage_usage"]
+                    self.assertEqual([(row["status"], row.get("event")) for row in usage["codex_import"]["bounds"]],
+                                     [(status, expected_event)])
+                    measured = [row["total_tokens"] for row in usage["rows"] if row["total_tokens"] is not None]
+                    self.assertEqual(measured, [90] if status == "imported" else [])
+                    if name != "dossier":
+                        self.assertEqual(report["execution_usage"]["total_tokens"], expected_tokens)
+
+        missing = {key: value for key, value in review.items() if key != "id"}
+        for event in (missing, *(dict(review, id=value, duplicate_ids=[value]) for value in (None, "", " \t"))):
+            with self.subTest(id=event.get("id"), has_id="id" in event):
+                check([event], "ambiguous_binding")
+                check([event, review], "imported")
+                check([review, event], "imported")
+
+        aliased = dict(review, id=" ", duplicate_ids=["round-orch"])
+        check([aliased], "imported")
+        for event, status in (
+            (aliased, "imported"),
+            (dict(review, id=None, revision=review["head"]), "imported"),
+            (dict(review, id=None, revision=""), "imported"),
+            (dict(review, id=None, revision=None), "imported"),
+            (dict(review, id=None, executed=False), "ambiguous_binding"),
+            (dict(review, id="", evidence="Different public evidence"), "ambiguous_binding"),
+            (dict(review, id=" ", findings=["Different review findings"]), "ambiguous_binding"),
+            (dict(review, id=None, pr="#199", executed=False), "imported"),
+            (dict(review, id=None, ticket="#199", executed=False), "imported"),
+            (dict(review, id=None, spec="#199", executed=False), "imported"),
+            (dict(aliased, findings=["Conflicting evidence under the same alias"]), "ambiguous_binding"),
+            (dict(review, findings=["Conflicting evidence under the same ID"]), "ambiguous_binding"),
+            (dict(review, id="other-review", findings=["Other review evidence"]), "ambiguous_binding"),
+            (dict(aliased, duplicate_ids=["other-review"], findings=["Other review evidence"]), "ambiguous_binding"),
+        ):
+            with self.subTest(event=event):
+                check([event, review], status)
+                check([review, event], status)
+
+        # Unlike a blank revision on the ID-less replay, a blank revision on the
+        # identified record cannot verify that source's claim to the bound.
+        for revision in (None, ""):
+            identified = dict(review, revision=revision)
+            for events in ([missing, identified], [identified, missing]):
+                check(events, "unverified_binding")
+
+        # Both revision fields can claim this round. Neither field makes a
+        # contradictory source eligible to prove execution by itself.
+        revision_replays = (
+            ("matching head, revision omitted", dict(executed=False), "ambiguous_binding"),
+            ("matching head, null revision", dict(revision=None, executed=False), "ambiguous_binding"),
+            ("matching head, empty revision", dict(revision="", executed=False), "ambiguous_binding"),
+            ("matching head, matching revision", dict(revision="b1", executed=False), "ambiguous_binding"),
+            ("matching head, divergent revision", dict(revision="old", executed=False), "ambiguous_binding"),
+            ("matching head, blank revision", dict(revision=" ", executed=False), "ambiguous_binding"),
+            ("matching head, malformed revision", dict(revision=["old"], executed=False), "ambiguous_binding"),
+            ("matching head, divergent public evidence",
+             dict(revision="old", evidence="Different public evidence"), "ambiguous_binding"),
+            ("matching head, no execution conflict", dict(revision="old"), "ambiguous_binding"),
+            ("matching revision, divergent head", dict(head="old", revision="b1"), "ambiguous_binding"),
+            ("other head, revision omitted", dict(head="old", executed=False), "imported"),
+            ("other head, null revision", dict(head="old", revision=None, executed=False), "imported"),
+            ("other head, empty revision", dict(head="old", revision="", executed=False), "imported"),
+            ("other head, agreeing revision", dict(head="old", revision="old", executed=False), "imported"),
+            ("other head, malformed revision", dict(head="old", revision=["other"], executed=False), "imported"),
+            ("other head, divergent revision", dict(head="old", revision="other", executed=False), "imported"),
+            ("other PR", dict(pr="#199", revision="old", executed=False), "imported"),
+            ("other spec", dict(spec="#199", revision="old", executed=False), "imported"),
+            ("other attempt", dict(attempt=1, revision="old", executed=False), "imported"),
+        )
+        for name, changes, status in revision_replays:
+            contradictory = dict(review, id=" ", **changes)
+            for events in ([contradictory, review], [review, contradictory]):
+                with self.subTest(replay=name, first=events[0] is contradictory):
+                    check(events, status)
+
+        for identity in (dict(id="other-review"), dict(id=" ", duplicate_ids=["other-review"]),
+                         dict(id="round-orch"), dict(id=" ", duplicate_ids=["round-orch"])):
+            contradictory = dict(review, revision="old", executed=False, **identity)
+            for events in ([contradictory, review], [review, contradictory]):
+                with self.subTest(identity=identity, first=events[0] is contradictory):
+                    check(events, "ambiguous_binding")
+
+        # An explicit bound PR can disambiguate a ticket with records from multiple PRs.
+        no_pr_case = dict(case, pr=None, authorized_scope=dict(case["authorized_scope"], pr=None), handoffs=[])
+        pr_window = self.write_json("codex-event-pr.json", dict(
+            version=2, streams=[dict(stream, bounds=[dict(bound, pr=review["pr"])])]))
+        other_pr = dict(review, id=None, pr="#199", executed=False)
+        for events in ([other_pr, review], [review, other_pr]):
+            check(events, "ambiguous_binding", no_pr_case)
+            check(events, "imported", no_pr_case, pr_window)
+
+        # An authorization-only PR that the dossier redacts cannot leak through rejections.
+        private_pr = "https://private.example.invalid/internal/repo/pull/104"
+        private_case = dict(no_pr_case, authorized_scope=dict(case["authorized_scope"], pr=private_pr))
+        scoped_review = {key: value for key, value in review.items() if key != "pr"}
+        scoped_comments = [scoped_review, dict(scoped_review, id=None, executed=False)]
+        archived = run("check_dossier", dict(private_case, comments=scoped_comments), None)
+        self.assertIsNone(archived["pr"])
+        self.assertNotIn(private_pr, json.dumps(archived))
+        check(scoped_comments, "ambiguous_binding", private_case)
+
+        # Verification evidence is compared with the same rules as delivery reviews.
+        verification = dict(case["comments"][1], id="round-orch")
+        verification_window = self.write_json("codex-verification.json", dict(
+            version=2, streams=[dict(stream, bounds=[dict(bound, stage="verification")])]))
+        for copy, expected in ((dict(verification, id=None), "imported"),
+                               (dict(verification, id=None, executed=False), "ambiguous_binding"),
+                               (dict(verification, id=None, evidence="Different verification"), "ambiguous_binding")):
+            for events in ([copy, verification], [verification, copy]):
+                check(events, expected, case, verification_window)
 
     def test_execution_tree_keeps_child_of_unmeasured_execution(self):
         parent = dict(id="p", spec="#88", ticket="#201", stage="delivery_review", revision="b1")

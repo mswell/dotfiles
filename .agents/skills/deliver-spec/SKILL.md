@@ -451,6 +451,10 @@ Each report binds a bound of its own spec (and ticket, for a single-ticket repor
 `stage_usage.codex_import.bounds` lists each bound's status: `imported` with its event, `pending` until the comment exists, `open`, `overlapping_bounds` for concurrent stages in one stream (any spec), `conflicting_streams` for re-exports that disagree, `ambiguous_binding` for several matching events, `conflicting_bounds` for different closed copies, an unresolved open copy beside them, or one stage claimed by two streams, `invalid_bounds` (also for every bound of a stream with a malformed export, for every bound when any export lacks an `id`, and for a stage with a malformed claim in any export), `invalid_counter` for resets or gaps, `manual_conflict` or `unverified_binding`.
 Identical copies of a bound or stream count once, so replaying after an interruption never adds usage.
 Only imported bounds contribute tokens.
+An equivalent work replay without a usable event ID can share the confirmed event, while contradictory evidence for the same round keeps the bound ambiguous.
+A work record claims the bound revision for conflict detection if either its `head` or its `revision` matches within the same round.
+The selected event still has to pass source binding validation.
+The checked dossier records the scope and status of rejected Codex work bindings in `codex_replay_rejections` so rebuilding metrics can preserve those decisions without the original comments or a previous import.
 
 For the local metrics command, add optional `local_cohort` alongside `window` and `local_usage`.
 Supply the complete list of rounds for that window, including failures, each with a stable unique round ID, canonical spec, explicit final acceptance and measured whole-round cost including descendants.
@@ -466,11 +470,29 @@ Conflicts, gaps, mixed currencies and zero acceptances suppress the average.
 Check partial amounts and coverage against the supplied rounds, since omitted rounds cannot be detected.
 
 For the current spec's `execution_usage`, add `intervals_ms` such as `[["active",0,30],["ci",30,80],["tool",70,100]]` to each local execution sample.
-Use complete half-open intervals on one shared millisecond clock.
-Wall time spans first start to last end including gaps, while observed time merges overlaps across all activities.
-Activity unions can overlap each other and must not be added.
-Missing activity evidence stays unknown.
-Exclude pauses, merge intents and unexecuted reservations from execution totals.
+Use complete half-open intervals with nonnegative integer millisecond bounds and an `interval_clock` label that uniquely identifies a shared origin across those observations.
+Keep the label stable across replay and change it when the origin changes, such as after a monotonic clock reset.
+Use a private label of up to 80 letters, digits, dots or hyphens starting with a letter or digit, and set `source` to `harness`, `manual` or `fixture` when known.
+The existing label validator reserves the prefixes `sk-`, `pk-`, `sess-` and `session-`, regardless of case.
+Report source counts and clock compatibility without exposing clock labels.
+For legacy inputs that omit every interval clock, preserve the shared-clock assumption and report `legacy_assumed_shared`.
+Treat unlabelled intervals as a different clock domain when the input also supplies labelled intervals.
+
+Record documented pause bounds using `[["pause",110,140]]` in the local sample bound to the attributable `pause` event ID and its revision.
+Timing samples for work and pauses require a nonblank event ID or a nonblank alias from an explicit replay link.
+Replay the same pause using its original event ID, even when successive pauses have identical reasons on the same revision.
+When the dossier explicitly links copies under different IDs, count one pause and exclude conflicting samples.
+Record only completed, evidenced intervals.
+Explicit pause intervals contribute to `pause_ms` and its own coverage, outside the execution union, while merge intents and unexecuted reservations contribute no intervals.
+Observed execution time merges overlaps across all activities.
+The individual activity unions and the documented pause union may overlap when work continues in parallel, so their durations cannot be added to calculate elapsed time.
+`wall_ms` spans the first start to the last end of the supplied work and pause intervals, including gaps, when at least one execution exists, each execution has timing and all supplied valid intervals share one clock.
+`unclassified_ms` is the portion of that span outside the union of evidenced work and pauses.
+Silence and uncovered portions of the span carry no wait classification.
+With incompatible clocks, preserve work or pause unions whose own intervals share a clock and report cross-clock elapsed and unclassified time as unknown.
+Coverage lists valid observations against eligible work or pause events, with counts by reason for excluded observations.
+With missing execution timing, a compatible observed union can be partial and the elapsed and unclassified durations stay unknown.
+
 Count each executed correction once using the same evidence as delivery outcomes, preferring a successful outcome over a legacy reservation that records execution and resulting head.
 Link every child sample by `parent_id` to its parent event ID.
 Mark inclusive parents with `scope` set to `inclusive` so aggregate tokens count their subtree once, even though individual exclusive usage remains unknown.

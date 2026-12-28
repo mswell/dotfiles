@@ -7,10 +7,11 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
-from codex_usage import import_window
+from codex_usage import dossier_replay_rejections, import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
-from stage_usage import (conflicting_ids, event_ids, is_dossier_comment, label, mark_collisions,
-                         public_alias, stage_usage, usage_lines)
+from stage_usage import (collapse_pause_replays, conflicting_ids, event_ids, is_dossier_comment, label,
+                         mark_collisions, pause_replay_ids, prefer_identified_work_binding, public_alias,
+                         revisions_disagree, stage_usage, usage_lines)
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -330,6 +331,8 @@ def normalize_other_stage(comment, loc, current_head, errors):
     if stage not in VALID_STAGES:
         errors.append(f"{loc}.stage: expected one of {VALID_STAGES}")
     head = correction_head(comment) if stage in CORRECTION_STAGES else comment.get("head")
+    if stage == "pause" and head in (None, "") and is_revision_label(comment.get("revision")):
+        head = comment["revision"]
     entry = {
         "id": comment.get("id"),
         "stage": stage,
@@ -549,6 +552,8 @@ def equivalence_key(entry):
     return json.dumps(
         {
             "stage": entry.get("stage"),
+            # Separate pause comments can document successive interruptions of the same stage.
+            "pause_event": pause_replay_ids(entry) if entry.get("stage") == "pause" else None,
             "attempt": entry.get("attempt"),
             "base": entry.get("base"),
             "head": entry.get("head"),
@@ -679,7 +684,7 @@ def check_dossier(case, codex_window=None):
                 correction_attempts.setdefault((pr, attempt), []).append((entry, comment.get("input_head")))
 
         unbound_outcome = stage == "correction_outcome" and correction_outcome_is_unbound(comment, expected_pr)
-        revision_conflict = not is_correction and comment.get("revision", entry["head"]) != entry["head"]
+        revision_conflict = not is_correction and revisions_disagree(entry["head"], comment.get("revision"))
         if unbound_outcome or unbound_reservation or comment.get("ambiguous_binding") or revision_conflict:
             entry["ambiguous_binding"] = True
             ambiguous_ids.update(event_ids(comment))
@@ -695,11 +700,14 @@ def check_dossier(case, codex_window=None):
         if stage in ("delivery_review", "verification") and comment.get("executed") is False:
             entry["executed"] = False
         key = equivalence_key(entry)
+        if stage in ("delivery_review", "verification") and expected_pr is None:
+            key = (key, entry.get("pr"))
         if unbound_reservation:
             key = (key, tuple(event_ids(entry)))
         if key in seen_keys:
             deduplicated += 1
             event = seen_keys[key]
+            prefer_identified_work_binding(event, entry)
             event["duplicate_ids"].extend([entry.get("id"), *aliases])
             if stage == "correction_outcome":
                 merge_correction_outcome_ids(event, entry)
@@ -737,6 +745,9 @@ def check_dossier(case, codex_window=None):
     for entry in entries:
         if ambiguous_ids.intersection(event_ids(entry)):
             entry["ambiguous_binding"] = True
+    total_before_pause_replay = len(entries)
+    entries = collapse_pause_replays(entries)
+    deduplicated += total_before_pause_replay - len(entries)
     metered_events = correction_usage_events(entries)
     corrections = select_executed_corrections(entries, expected_pr)
     samples, status = import_window(codex_window, dossier_scope, metered_events, originals)
@@ -771,6 +782,9 @@ def check_dossier(case, codex_window=None):
         "stage_usage": stage_usage(metered_events, samples, case.get("ticket"), status,
                                    corrections=corrections.values()),
     }
+    replay_rejections = dossier_replay_rejections(dossier_scope, metered_events, originals, reported_pr)
+    if replay_rejections:
+        result["codex_replay_rejections"] = replay_rejections
     return result, []
 
 
