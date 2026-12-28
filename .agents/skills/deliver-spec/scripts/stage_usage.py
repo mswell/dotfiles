@@ -40,7 +40,12 @@ def is_dossier_comment(comment, case, identities):
 def event_ids(entry):
     aliases = entry.get("duplicate_ids")
     events = [entry.get("id")] + (aliases if isinstance(aliases, list) else [])
-    return [str(key) for key in events if type(key) in (str, int)]
+    return [str(key) for key in events if type(key) in (str, int) and str(key).strip()]
+
+
+def pause_replay_ids(entry):
+    # A pause without a primary ID can only share an identity through valid aliases.
+    return event_ids({"id": entry.get("id")}) or sorted(set(event_ids(entry)))
 
 
 def revisions_disagree(head, revision):
@@ -75,7 +80,7 @@ def conflicting_ids(entries, originals, normalize, expected_pr):
     links = [{("id", key) for key in event_ids(item)} for item in entries if isinstance(item, dict)]
     snapshots = {}
     for item in originals:
-        pause_ids = event_ids({"id": item.get("id")}) if item.get("stage") == "pause" else []
+        pause_ids = pause_replay_ids(item) if item.get("stage") == "pause" else []
         claim_key = (snapshot(item), tuple(pause_ids))
         snapshots[claim_key] = item
         links.append({("id", key) for key in event_ids(item)} | {("snapshot", claim_key)})

@@ -475,6 +475,7 @@ For legacy inputs that omit every interval clock, preserve the shared-clock assu
 Treat unlabelled intervals as a different clock domain when the input also supplies labelled intervals.
 
 Record documented pause bounds using `[["pause",110,140]]` in the local sample bound to the attributable `pause` event ID and its revision.
+Timing samples for work and pauses require a nonblank event ID or a nonblank alias from an explicit replay link.
 Replay the same pause using its original event ID, even when successive pauses have identical reasons on the same revision.
 When the dossier explicitly links copies under different IDs, count one pause and exclude conflicting samples.
 Record only completed, evidenced intervals.

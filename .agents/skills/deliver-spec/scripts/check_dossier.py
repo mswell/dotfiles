@@ -10,7 +10,8 @@ sys.dont_write_bytecode = True
 from codex_usage import import_window
 from plan_next_action import MAX_CORRECTION_ATTEMPTS
 from stage_usage import (collapse_pause_replays, conflicting_ids, event_ids, is_dossier_comment, label,
-                         mark_collisions, public_alias, revisions_disagree, stage_usage, usage_lines)
+                         mark_collisions, pause_replay_ids, public_alias, revisions_disagree, stage_usage,
+                         usage_lines)
 
 
 VALID_REVIEW_MODALITIES = ("independent_review", "declared_self_review", "unavailable")
@@ -552,7 +553,7 @@ def equivalence_key(entry):
         {
             "stage": entry.get("stage"),
             # Separate pause comments can document successive interruptions of the same stage.
-            "pause_event": event_ids({"id": entry.get("id")}) if entry.get("stage") == "pause" else None,
+            "pause_event": pause_replay_ids(entry) if entry.get("stage") == "pause" else None,
             "attempt": entry.get("attempt"),
             "base": entry.get("base"),
             "head": entry.get("head"),

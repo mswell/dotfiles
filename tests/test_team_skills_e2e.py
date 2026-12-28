@@ -1420,6 +1420,66 @@ class TeamSkillsEndToEndABReportsTest(unittest.TestCase):
                     fields = ("pause_coverage", "observed_ms", "pause_ms", "unclassified_ms")
                     self.assertEqual(tuple(timing[field] for field in fields), expected)
 
+    def test_installed_timing_requires_an_attributable_event_id(self):
+        fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
+        case = json.loads(fixture.read_text())
+        review, verification = case["comments"]
+        pause = {key: review[key] for key in ("author", "spec", "ticket", "pr", "head")}
+        pause.update(stage="pause", attempt=0)
+
+        def sample(spans):
+            return dict(revision="b1", interval_clock="fixture-clock", intervals_ms=spans)
+
+        work = sample([["active", 0, 30], ["ci", 30, 80]])
+        samples = {
+            review["id"]: work,
+            verification["id"]: sample([["tool", 70, 100]]),
+        }
+
+        def run(script, data):
+            path = self.write_json("timing-event-id.json", data)
+            result = self.run_installed("deliver-spec", f"scripts/{script}.py", str(path), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        def check_timing(events, local_usage, expected):
+            dossier = run("check_dossier", dict(case, comments=events))
+            for data in (dict(case, entries=events), dossier):
+                with self.subTest(reconstructed=data is dossier):
+                    timing = run("summarize_metrics", dict(data, local_usage=local_usage))["execution_usage"]
+                    self.assertEqual({key: timing[key] for key in expected}, expected)
+
+        unknown_pause = dict(pause_coverage="0/1", pause_excluded={"missing": 1},
+                             observed_ms=100, wall_ms=100, pause_ms=None, unclassified_ms=0)
+        known_pause = dict(pause_coverage="1/1", pause_excluded={},
+                           observed_ms=100, wall_ms=300, pause_ms=100, unclassified_ms=100)
+        stopped = sample([["pause", 200, 300]])
+        for malformed in (None, "", " \t"):
+            with self.subTest(malformed_id=malformed):
+                event = dict(pause, id=malformed, duplicate_ids=[malformed])
+                check_timing([review, verification, event],
+                             dict(samples, **{str(malformed): stopped}), unknown_pause)
+                check_timing([dict(review, id=malformed, duplicate_ids=[malformed]), verification],
+                             {verification["id"]: samples[verification["id"]], str(malformed): work},
+                             dict(interval_coverage="1/2", interval_excluded={"missing": 1},
+                                  observed_ms=30, wall_ms=None, unclassified_ms=None))
+
+        for event, key in ((dict(pause, id="pause-1"), "pause-1"),
+                           (dict(pause, id="pause-1", duplicate_ids=["", 42]), "42"),
+                           (dict(pause, id=" ", duplicate_ids=["pause-alias"]), "pause-alias")):
+            with self.subTest(event=event):
+                check_timing([review, verification, event],
+                             dict(samples, **{key: stopped, "": sample([["pause", 300, 400]])}),
+                             known_pause)
+
+        first = dict(pause, id=None, duplicate_ids=["pause-a"])
+        second = dict(pause, id=None, duplicate_ids=["pause-b"])
+        replay = dict(pause, id="pause-a")
+        check_timing([review, verification, first, second, replay],
+                     dict(samples, **{"pause-a": stopped, "pause-b": sample([["pause", 400, 500]])}),
+                     dict(pause_coverage="2/2", pause_excluded={}, observed_ms=100,
+                          wall_ms=500, pause_ms=200, unclassified_ms=200))
+
     def test_local_usage_preserves_installed_round(self):
         fixture = ROOT / "tests/fixtures/deliver-spec/reviewer-unavailable-isolated-verifier.json"
         case = json.loads(fixture.read_text().replace('"#93"', '"#201"'))
